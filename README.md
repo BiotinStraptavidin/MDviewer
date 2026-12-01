@@ -16,8 +16,7 @@ The AI edits the `.md` file; the viewer shows the formatted text and updates wit
 
 ## Requirements
 
-- Windows 10 or 11
-- Python 3.10 or newer
+- Windows with Python 3 (developed and tested on Windows 11 with Python 3.13; other versions are untested)
 - `pip install pywebview` (and `pip install pillow` only if you want to redraw the icon with `make_icon.py`)
 
 ## Install
