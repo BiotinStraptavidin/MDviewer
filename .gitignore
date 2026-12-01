@@ -1,0 +1,4 @@
+__pycache__/
+*.log
+# built by build-launcher.bat (the installer builds it when missing)
+MD Viewer.exe
