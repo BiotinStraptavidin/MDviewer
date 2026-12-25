@@ -1,0 +1,1401 @@
+<!doctype html>
+<!-- The mind map view of MD Viewer, for files called something.map.md. mdview.py serves it; the file format is
+     described in mindmap.py, which changes the same files from the command line. Keep the two in step. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mind map</title>
+<style>
+/* the same colours and header as the writing view (mdview.py) */
+:root{ --bg:#fbfaf7; --fg:#1f2328; --muted:#7d828b; --faint:#e3e0d9; --gutter:#aeaaa1; --accent:#2f6feb; --bar:#f4f2ed; --chg:#e0a100; color-scheme:light; }
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){ --bg:#16181c; --fg:#e4e2dd; --muted:#8b9099; --faint:#2c2f36; --gutter:#5c616b; --accent:#6ea8fe; --bar:#1b1e23; --chg:#d29922; color-scheme:dark; }
+}
+:root[data-theme=dark]{ --bg:#16181c; --fg:#e4e2dd; --muted:#8b9099; --faint:#2c2f36; --gutter:#5c616b; --accent:#6ea8fe; --bar:#1b1e23; --chg:#d29922; color-scheme:dark; }
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);overflow:hidden}
+body{display:flex;flex-direction:column;font:13px/1.4 system-ui,"Segoe UI",sans-serif}
+button{font:inherit}
+header{display:flex;align-items:center;gap:10px;padding:7px 16px;background:var(--bar);border-bottom:1px solid var(--faint);color:var(--muted);flex:none}
+header .name{color:var(--fg);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+header .info,header .save{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:8px;height:8px;border-radius:50%;background:#2da44e;flex:none;transition:transform .2s}
+.dot.off{background:#cf222e}
+.dot.hit{transform:scale(1.8)}
+.spacer{flex:1}
+header button{color:var(--fg);background:transparent;border:1px solid var(--faint);border-radius:6px;padding:2px 9px;cursor:pointer;white-space:nowrap}
+header button:hover{border-color:var(--gutter)}
+header button:disabled{opacity:.4;cursor:default}
+header button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+header button svg{display:block;margin:3px 0}
+
+#stage{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;user-select:none}
+#map{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* takes the keys (and dictated text) while no bubble is being written in */
+#sink{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;resize:none;pointer-events:none}
+/* the bubble being written in: an ordinary text field laid exactly over the drawing */
+#ed{position:absolute;left:0;top:0;transform-origin:0 0;z-index:3;width:max-content;min-width:2.4em;white-space:pre-wrap;overflow-wrap:anywhere;
+  line-height:1.32;outline:2px solid var(--accent);outline-offset:2px;border:1.4px solid;user-select:text;cursor:text}
+
+.pop{position:absolute;z-index:6;background:var(--bar);border:1px solid var(--faint);border-radius:9px;box-shadow:0 6px 22px rgba(0,0,0,.18)}
+#tools{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:1px;padding:3px;left:50%;top:10px;transform:translateX(-50%);width:max-content;max-width:calc(100% - 16px)}
+#tools button{display:flex;align-items:center;justify-content:center;min-width:27px;height:27px;padding:0 5px;border:0;border-radius:6px;background:none;color:var(--fg);cursor:pointer;font-weight:600}
+#tools button:hover{background:color-mix(in srgb, var(--fg) 9%, transparent)}
+#tools button[aria-pressed=true]{background:color-mix(in srgb, var(--accent) 22%, transparent)}
+#tools i{width:1px;height:18px;background:var(--faint);margin:0 4px}
+#tools .tone{min-width:20px;padding:0 3px}
+#tools .tone span{width:13px;height:13px;border-radius:50%;border:1px solid rgba(0,0,0,.18)}
+#tools .tone[aria-pressed=true] span{outline:2px solid var(--accent);outline-offset:1px}
+#tools .auto span{background:conic-gradient(#e06c5a,#e0b04a,#5ab072,#4a8fe0,#9a6ad8,#e06c5a)}
+.grip{position:absolute;z-index:5;width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border:2px solid var(--accent);background:var(--bg);border-radius:50%;touch-action:none}
+.grip::after{content:"";position:absolute;inset:-7px}
+#gwide{cursor:ew-resize;width:7px;height:14px;margin:-7px 0 0 -3.5px;border-radius:4px}
+#gwide::after{inset:-3px -7px}
+#cut{position:absolute;z-index:5;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:1px solid var(--faint);border-radius:50%;background:var(--bar);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+#cut:hover{background:#c42b1c;border-color:#c42b1c;color:#fff}
+
+#note{width:min(340px, calc(100% - 16px));padding:10px;color:var(--muted)}
+#note b{color:var(--fg)}
+#note textarea{display:block;width:100%;margin-top:6px;resize:vertical;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--faint);border-radius:5px;padding:6px 8px;outline:none}
+#note textarea:focus,#find input:focus{border-color:var(--accent)}
+#note div{display:flex;align-items:center;gap:8px;margin-top:8px}
+#note span{flex:1}
+#note button,#find button{color:var(--fg);background:transparent;border:1px solid var(--faint);border-radius:6px;padding:3px 10px;cursor:pointer}
+#note #nsave{background:var(--accent);border-color:var(--accent);color:#fff}
+#find{right:14px;top:12px;display:flex;align-items:center;gap:6px;padding:6px 8px;color:var(--muted)}
+#find input{width:210px;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--faint);border-radius:5px;padding:4px 8px;outline:none}
+#find span{min-width:62px;text-align:right}
+
+#zoom{right:14px;bottom:14px;display:flex;align-items:center;padding:3px;box-shadow:none}
+#zoom button{height:26px;min-width:28px;border:0;border-radius:6px;background:none;color:var(--fg);cursor:pointer}
+#zoom button:hover{background:color-mix(in srgb, var(--fg) 9%, transparent)}
+#zoom #pct{min-width:48px;color:var(--muted)}
+#mini{right:14px;bottom:56px;width:176px;height:112px;box-shadow:none;cursor:pointer;touch-action:none}
+#hint{position:absolute;left:16px;bottom:16px;z-index:2;color:var(--muted);font-size:12px;pointer-events:none;max-width:calc(100% - 260px)}
+#gone{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-style:italic;pointer-events:none}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:9;background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.show{opacity:.93}
+@media (max-width:760px){ header .info,header .save,#hint,#mini{display:none} header{padding:7px 8px;gap:6px;overflow-x:auto} }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot" title="Watching for changes"></span>
+  <span class="name" id="name">…</span>
+  <span class="info" id="info"></span>
+  <span class="save" id="save"></span>
+  <span class="spacer"></span>
+  <button id="notes" title="Go to the next comment for the AI" hidden></button>
+  <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 2 5l2.5 2.5M2 5h5a3 3 0 0 1 0 6H5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 10 5 7.5 7.5M10 5H5a3 3 0 0 0 0 6h2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button id="follow" aria-pressed="false" title="Move the view to changes made by the AI">Follow edits</button>
+  <button id="astext" title="Show this map as text (with Review and the editor)">Text</button>
+  <button id="theme" title="Light / dark">◐ Auto</button>
+  <button id="full" title="Full screen (F11)">⛶</button>
+  <button id="open" title="Open another file (Ctrl+O)" hidden>Open…</button>
+</header>
+<main id="stage">
+  <canvas id="map" role="application" aria-label="Mind map"></canvas>
+  <textarea id="sink" aria-label="Selected bubble" autocomplete="off" spellcheck="false"></textarea>
+  <div id="ed" contenteditable="plaintext-only" spellcheck="true" role="textbox" aria-label="Text of this bubble" hidden></div>
+  <div id="gsize" class="grip" title="Drag to make it bigger or smaller (double-click: normal size)" hidden></div>
+  <div id="gwide" class="grip" title="Drag to set the width (double-click: automatic)" hidden></div>
+  <button id="cut" title="Remove this arrow (Delete)" aria-label="Remove this arrow" hidden>×</button>
+  <div id="tools" class="pop" role="toolbar" aria-label="Selected bubble" hidden></div>
+  <div id="note" class="pop" hidden>
+    <b>Comment for the AI</b>
+    <textarea id="ntext" rows="3" placeholder="What should the AI do with this bubble?"></textarea>
+    <div><span>Enter to save · Esc to cancel</span><button id="nremove">Remove</button><button id="nsave">Save</button></div>
+  </div>
+  <div id="find" class="pop" hidden>
+    <input id="fq" placeholder="Find a bubble" spellcheck="false" autocomplete="off"><span id="fn"></span>
+    <button id="fprev" title="Previous (Shift+Enter)">↑</button><button id="fnext" title="Next (Enter)">↓</button><button id="fclose" title="Close (Esc)">×</button>
+  </div>
+  <canvas id="mini" class="pop" title="Click or drag to move the view" hidden></canvas>
+  <div id="zoom" class="pop"><button id="zout" title="Zoom out (Ctrl+−)">−</button><button id="pct" title="Zoom to 100%"></button><button id="zin" title="Zoom in (Ctrl++)">+</button><button id="fit" title="Show the whole map (Ctrl+0)">Fit</button></div>
+  <div id="hint"></div>
+  <div id="gone" hidden>File not found. Waiting for it to appear…</div>
+</main>
+<div id="toast"></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const SETTINGS = __SETTINGS__;
+// Inside the desktop app each file is a tab: this page then lives in an iframe under /t/<id>/.
+const shell = (parent !== window && parent.tabInfo) ? parent : null;
+const TAB = (location.pathname.match(/^\/t\/([^/]+)\//) || [])[1] || '';
+const store = {
+  get(k, d){ return k in SETTINGS ? SETTINGS[k] : d; },
+  set(k, v){
+    SETTINGS[k] = v;
+    fetch('/__settings', { method: 'POST', body: JSON.stringify({ [k]: v }) }).catch(() => {});
+    if (shell) shell.broadcastSetting(k, v, window);
+  }
+};
+const stage = $('stage'), canvas = $('map'), screen2d = canvas.getContext('2d', { alpha: false }), sink = $('sink'), ed = $('ed');
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const lf = t => t.replace(/\r\n?/g, '\n');
+const tidy = x => Math.round(x * 100) / 100;
+
+// ================= 1. the file: one "- " line per bubble =================
+// The same rules as mindmap.py. Lines that are not bubbles are kept word for word with the bubble
+// above them, and a bubble that was not touched is written back exactly as it was.
+const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'grey'];
+const COMMENT = /<!--[\s\S]*?-->/g, NOTE = /^<!--\s*NOTE FOR AI(?:\s*\(about "[^"]*"\))?\s*:?\s*([\s\S]*?)\s*-->$/;
+const BULLET = /^(\s*)([-*+]|\d{1,3}[.)])(?:\s+([\s\S]*))?$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+
+const bubble = p => Object.assign({ id: 0, text: '', mark: '- ', indent: '', kids: [], parent: null, color: '', star: false, size: 1, width: 0,
+  at: null, shift: null, side: '', folded: false, loose: false, to: [], toNames: [], check: null, notes: [], extra: '', head: 0,
+  raw: '', src: null, after: [], dirty: false, draft: false, v: null }, p);
+const plain = t => t.replace(/<br\s*\/?>/gi, ' ').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim();
+const norm = t => plain(t).toLowerCase();
+const branch = (b, out = []) => { out.push(b); for (const c of b.kids) if (!c.draft) branch(c, out); return out; };   // it and all under it, in reading order
+
+function readOptions(body){                            // the inside of {...}; null when it is not options but text
+  const out = {}, to = [], T = /[\s,]*([a-z]+)(?:\s*=\s*(?:"([^"]*)"|([^\s"]+)))?/iy;
+  for (let pos = 0; /[^\s,]/.test(body.slice(pos)); ) {
+    T.lastIndex = pos;
+    const m = T.exec(body); if (!m) return null;
+    pos = T.lastIndex;
+    const key = m[1].toLowerCase().replace('gray', 'grey'), val = m[2] !== undefined ? m[2] : (m[3] || '').replace(/,+$/, ''), num = val !== '' && !isNaN(val);
+    if (COLORS.includes(key) && !val) out.color = key;
+    else if ((key === 'left' || key === 'right') && !val) out.side = key;
+    else if ((key === 'star' || key === 'folded' || key === 'loose') && !val) out[key] = true;
+    else if (key === 'size' && num) out.size = tidy(clamp(+val, .3, 6));
+    else if (key === 'width' && num) out.width = Math.trunc(clamp(+val, 40, 2000));
+    else if ((key === 'at' || key === 'shift') && /^-?[\d.]+,-?[\d.]+$/.test(val)) out[key] = val.split(',').map(x => tidy(+x));
+    else if (key === 'to' && val) to.push(val);
+    else return null;
+  }
+  if (to.length) out.toNames = to;
+  return Object.keys(out).length ? out : null;
+}
+function readLine(b, raw){                             // text, options and comments of one line
+  let s = raw.replace(COMMENT, c => { const m = c.match(NOTE); if (m) b.notes.push(m[1].replace(/\s+/g, ' ')); else b.extra += ' ' + c; return ''; }).trim();
+  let m = s.match(/^\[([ xX])\]\s+/);
+  if (m) { b.check = m[1] !== ' '; s = s.slice(m[0].length); }
+  m = s.match(/\s*\{([^{}]*)\}$/);
+  const o = m && readOptions(m[1]);
+  if (o) { Object.assign(b, o); s = s.slice(0, m.index); }
+  b.text = s.trim();
+  return b;
+}
+function parse(text){
+  const L = text.split('\n'), m = { lead: [], root: bubble({ mark: '# ' }) }, heads = [{ level: 1, b: m.root }];
+  const wide = s => s.replace(/\t/g, '    ').length, keep = s => (last ? last.after : m.lead).push(...s);
+  let stack = [], last = null, i = 0, fence = '';
+  if (L[0].trim() === '---') { const e = L.findIndex((s, n) => n && s.trim() === '---'); if (e > 0) { m.lead = L.slice(0, e + 1); i = e + 1; } }   // front matter
+  while (i < L.length) {
+    const from = i; let s = L[i++], h;
+    if (fence) { keep([s]); if (s.trim().startsWith(fence)) fence = ''; continue; }
+    while (s.lastIndexOf('<!--') > s.lastIndexOf('-->') && i < L.length) s += '\n' + L[i++];      // a comment over several lines
+    const src = L.slice(from, i), bare = s.replace(COMMENT, '');
+    if (!bare.trim()) {
+      if (last && (s.match(COMMENT) || []).some(c => NOTE.test(c))) {                             // a comment on its own line: about the bubble above
+        last.raw += ' ' + s.trim(); last.src.push(...last.after, ...src); last.after = [];
+      } else keep(src);
+      continue;
+    }
+    if ((h = bare.match(/^\s*(```|~~~)/))) { fence = h[1]; keep(src); continue; }
+    if ((h = s.match(/^(#{1,6})\s+([\s\S]*)$/))) {
+      const level = h[1].length; let b;
+      if (level === 1 && !m.root.src && !m.root.kids.length) b = m.root;
+      else {
+        while (heads.length > 1 && heads.at(-1).level >= level) heads.pop();
+        const p = heads.at(-1).b;
+        b = bubble({ mark: h[1] + ' ', head: level, parent: p }); p.kids.push(b); heads.push({ level, b }); stack = [];
+      }
+      b.raw = h[2]; b.src = src; last = b;
+      continue;
+    }
+    if ((h = s.match(BULLET)) && !RULE.test(bare)) {
+      const col = wide(h[1]);
+      while (stack.length && stack.at(-1).col >= col) stack.pop();
+      const p = (stack.at(-1) || heads.at(-1)).b, b = bubble({ mark: h[2] + ' ', indent: h[1], raw: h[3] || '', src, parent: p });
+      p.kids.push(b); stack.push({ col, b }); last = b;
+      continue;
+    }
+    if (stack.length && last === stack.at(-1).b && !last.after.length && wide(s.match(/^\s*/)[0]) > stack.at(-1).col) { last.raw += ' ' + s.trim(); last.src.push(...src); }   // the bubble's text goes on
+    else keep(src);
+  }
+  const all = branch(m.root);
+  for (const b of all) readLine(b, b.raw);
+  if (all.some(b => b.toNames.length)) { const find = finder(all); for (const b of all) b.to = b.toNames.map(n => find(n) || n); }
+  return m;
+}
+function finder(all){                                   // a name, or "Parent > Name", to its bubble
+  const names = new Map();
+  for (const b of all) { const k = norm(b.text); names.has(k) ? names.get(k).push(b) : names.set(k, [b]); }
+  return name => {
+    const hit = names.get(norm(name)); if (hit) return hit[0];
+    const path = name.split(/\s+>\s+/).map(norm); if (path.length < 2) return null;
+    return (names.get(path.at(-1)) || []).find(b => { let p = b.parent; for (let i = path.length - 2; i >= 0; i--, p = p.parent) if (!p || norm(p.text) !== path[i]) return false; return true; }) || null;
+  };
+}
+function nameOf(b, find){ let n = plain(b.text), p = b.parent; for (; find(n) !== b && p; p = p.parent) n = plain(p.text) + ' > ' + n; return n; }   // the shortest name that leads back to it
+function compose(b, name){
+  const o = [];
+  if (b.color) o.push(b.color);
+  if (b.star) o.push('star');
+  if (b.size !== 1) o.push('size=' + b.size);
+  if (b.width) o.push('width=' + b.width);
+  if (b.side) o.push(b.side);
+  if (b.at) o.push('at=' + b.at);
+  if (b.shift) o.push('shift=' + b.shift);
+  if (b.folded) o.push('folded');
+  if (b.loose) o.push('loose');
+  for (const t of b.to) o.push(`to="${typeof t === 'string' ? t : name(t)}"`);
+  return b.indent + b.mark + (b.check === null ? '' : b.check ? '[x] ' : '[ ] ') + b.text + (o.length ? ` {${o.join(' ')}}` : '') + b.extra +
+    b.notes.map(n => ` <!-- NOTE FOR AI: ${n} -->`).join('');
+}
+function write(m){
+  const out = [...m.lead], all = branch(m.root), arrows = all.some(b => b.to.length), here = arrows && new Set(all), find = arrows && finder(all);
+  for (const b of all) {
+    if (b.to.length) {                                  // arrows to bubbles that are gone go too; a renamed one gets its new name
+      const kept = b.to.filter(t => typeof t === 'string' || here.has(t));
+      if (kept.length !== b.to.length || b.to.some((t, i) => typeof t !== 'string' && find(b.toNames[i] || '') !== t)) b.dirty = true;
+      b.to = kept;
+    }
+    if (b.src && !b.dirty) out.push(...b.src); else if (b !== m.root || b.dirty) out.push(compose(b, t => nameOf(t, find)));
+    out.push(...b.after);
+  }
+  return out.join('\n');
+}
+
+// ----- taking bubbles out and putting them in -----
+const lastOf = b => { while (b.kids.length) b = b.kids.at(-1); return b; };
+function passBlanks(from, to){                          // blank lines after a group stay after the group
+  let n = from.after.length; while (n && !from.after[n - 1].trim()) n--;
+  to.after.push(...from.after.splice(n));
+}
+function insert(p, i, b){
+  const kids = p.kids.filter(c => !c.draft), first = kids.findIndex(c => c.head);
+  i = clamp(i, 0, first < 0 ? kids.length : first);     // bullets go before headings, or they would end up under one
+  const like = kids.find(c => !c.head), indent = like ? like.indent : p.mark[0] === '#' ? '' : p.indent + ' '.repeat(Math.max(2, p.mark.length)), old = b.indent;
+  for (const c of branch(b)) {
+    c.indent = indent + (c.indent.startsWith(old) ? c.indent.slice(old.length) : '  '); c.dirty = true;
+    if (c.head) { c.head = 0; c.mark = '- '; }
+  }
+  passBlanks(i ? lastOf(kids[i - 1]) : p, lastOf(b));
+  b.parent = p; kids.splice(i, 0, b); p.kids = kids;
+}
+function takeOut(b){
+  const p = b.parent, i = p.kids.indexOf(b), before = i ? lastOf(p.kids[i - 1]) : p;
+  if (!before.after.some(s => s.trim())) passBlanks(lastOf(b), before);
+  p.kids.splice(i, 1);
+}
+
+// ================= 2. what is open: the map, undo, saving, and versions written by someone else =================
+let map = null, text = null, version = '', meta = { name: '', path: '' };
+let ids = new Map(), all = [], shown = [], linked = [];                // by id; every bubble; those not folded away; those with arrows
+let nextId = 2;                                                        // the middle bubble is always 1
+const views = new Map(), undo = [], redo = [], pending = [];           // views: where each bubble is on screen
+let saving = null;
+
+function index(){
+  ids = new Map(); all = []; shown = []; linked = [];
+  const walk = (b, depth, hidden) => {
+    b.depth = depth; b.under = 0; b.free = b.loose && depth === 1; ids.set(b.id, b); all.push(b);        // free: not connected to anything (yet)
+    b.v = views.get(b.id); if (!b.v) views.set(b.id, b.v = { on: false, x: 0, y: 0 });
+    if (!hidden) shown.push(b);
+    if (b.to.length) linked.push(b);
+    for (const c of b.kids) { c.parent = b; walk(c, depth + 1, hidden || b.folded); b.under += 1 + c.under; }
+  };
+  walk(map.root, 0, false);
+}
+
+// Every change is a function that looks its bubbles up by id, so it can be done again on a newer
+// version of the file when the AI saved at the same moment.
+function change(fn, opt = {}){
+  let done = false;
+  try { done = fn(map) !== false; } catch (e) { console.error(e); load(text); index(); }
+  if (!done) { if (!opt.quiet) refresh(); return false; }
+  const now = write(map);
+  if (now !== text) { undo.push(text); if (undo.length > 300) undo.shift(); redo.length = 0; text = now; pending.push(fn); save(); }
+  if (opt.quiet) index(); else refresh(opt);
+  return true;
+}
+function travel(from, to){                              // undo and redo, also of what the AI did
+  if (editing) commit();
+  if (!from.length) return;
+  to.push(text); load(from.pop()); pending.push(() => false);
+  save(); refresh();
+}
+
+function alike(a, b){                                   // how much two texts look alike, 0..1 (shared letter pairs)
+  const pairs = t => { t = norm(t); const p = []; for (let i = 0; i < t.length - 1; i++) p.push(t.slice(i, i + 2)); return p.length ? p : [t]; };
+  const x = pairs(a), y = pairs(b), n = x.length + y.length; let same = 0;
+  for (const p of x) { const i = y.indexOf(p); if (i >= 0) { y.splice(i, 1); same++; } }
+  return 2 * same / n;
+}
+const lookOf = b => JSON.stringify([b.text, b.color, b.star, b.size, b.width, b.notes, b.check]);
+
+// Give every bubble in a new version of the file the identity it had in the old one, so it stays the
+// same thing on screen: it moves or changes instead of vanishing and coming back.
+function adopt(old, now){
+  const fresh = [], changed = [], used = new Set([1]);
+  const pair = (o, n) => { n.id = o.id; n.was = o; used.add(o.id); };
+  const match = (o, n) => {                             // the same bubble in both versions: pair up what is under it
+    const left = new Map(), rest = [];
+    for (const c of o.kids) if (!c.draft && !used.has(c.id)) { const k = norm(c.text); left.has(k) ? left.get(k).push(c) : left.set(k, [c]); }
+    for (const c of n.kids) { const l = left.get(norm(c.text)); if (l && l.length) pair(l.shift(), c); else rest.push(c); }
+    const over = [...left.values()].flat();
+    if (rest.length * over.length < 20000) for (const c of rest) {            // reworded: the most similar one that is left
+      let best = null, top = .45;
+      for (const x of over) if (!used.has(x.id)) { const s = alike(x.text, c.text); if (s > top) { top = s; best = x; } }
+      if (!best && over.length === 1 && rest.length === 1 && !used.has(over[0].id) && o.kids.indexOf(over[0]) === n.kids.indexOf(c)) best = over[0];
+      if (best) pair(best, c);
+    }
+    for (const c of n.kids) if (c.was) match(c.was, c);
+  };
+  match(old.root, now.root);
+  const lost = new Map();                               // the same words somewhere else: moved
+  for (const o of branch(old.root)) if (!used.has(o.id)) { const k = norm(o.text); lost.has(k) ? lost.get(k).push(o) : lost.set(k, [o]); }
+  for (const n of branch(now.root)) if (!n.id) { const o = (lost.get(norm(n.text)) || []).find(x => !used.has(x.id)); if (o) { pair(o, n); match(o, n); } }
+  for (const n of branch(now.root)) {
+    if (!n.id) { n.id = nextId++; fresh.push(n); } else if (n.was && lookOf(n) !== lookOf(n.was)) changed.push(n);
+    delete n.was;
+  }
+  return { fresh, changed };
+}
+
+function accept(d){                                     // take over a version of the file that was not written here
+  const t = lf(d.text || '');
+  if (text !== null && t !== text) { undo.push(text); redo.length = 0; }
+  version = d.v;
+  return load(t);
+}
+function load(t){                                       // text to map
+  const old = map;
+  text = t; map = parse(t); map.root.id = 1;
+  if (!map.root.text) map.root.text = meta.name.replace(/(\.map)?\.md$/i, '');            // shown, and only written when it is edited
+  const news = old ? adopt(old, map) : null;
+  if (!old) for (const b of branch(map.root)) if (!b.id) b.id = nextId++;
+  if (editing) {                                        // the bubble being written in stays, even if it is not in the file (any more)
+    const have = new Map(branch(map.root).map(b => [b.id, b]));
+    if (editing.fresh || !have.has(editing.id)) {
+      if (!editing.fresh) { const o = ids.get(editing.id); Object.assign(editing, { fresh: true, parent: o.parent ? o.parent.id : 1, index: o.parent ? o.parent.kids.indexOf(o) : 0, extra: {}, draft: bubble({ id: o.id, draft: true }) }); }
+      let p = ids.get(editing.parent); while (p && !have.has(p.id)) p = p.parent;
+      p = p ? have.get(p.id) : map.root; editing.parent = p.id;
+      p.kids.splice(Math.min(editing.index, p.kids.length), 0, editing.draft); editing.draft.parent = p;
+    }
+  }
+  return news;
+}
+function onDisk(d){
+  meta = { name: d.name, path: d.path };
+  if (d.v === version) return;
+  $('gone').hidden = !d.missing;
+  if (d.missing) { version = 'missing'; return; }
+  const t = lf(d.text);
+  if (t === text) { version = d.v; return; }
+  const start = text === null, news = pending.length ? redoOn(d) : accept(d);
+  refresh({ start, news, from: 'ai' });
+  if (!start) { $('dot').classList.add('hit'); setTimeout(() => $('dot').classList.remove('hit'), 250); }
+}
+function redoOn(d){                                     // the file changed under our own unsaved changes: take the file, then do ours again
+  const mine = pending.splice(0), news = accept(d);
+  index();
+  let lost = 0;
+  for (const fn of mine) if (!change(fn, { quiet: true })) lost++;
+  if (lost) toast('The map changed at the same moment; one of your changes was not saved');
+  return news;
+}
+
+function setSave(t){ $('save').textContent = t ? '· ' + t : ''; if (shell) shell.tabInfo(TAB, { dirty: pending.length > 0 }); }
+async function save(){
+  setSave('saving…');
+  if (saving !== null) return;                          // the running save picks this up when it is done
+  while (pending.length) {
+    const n = pending.length; saving = text;
+    let r = null, d;
+    try { r = await fetch('__save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, base: version }) }); d = await r.json(); } catch { r = null; }
+    if (r && r.status === 200) { version = d.v; pending.splice(0, n); }
+    else if (r && r.status === 409 && d.missing) version = 'missing';                     // moved or deleted: write it again, whole
+    else if (r && r.status === 409) { const news = redoOn({ ...d, name: meta.name, path: meta.path }); refresh({ news, from: 'ai' }); }
+    else { saving = null; setSave('save failed — retrying'); setTimeout(save, 2000); return; }
+  }
+  saving = null; setSave('saved');
+}
+
+let asking = null, wake = null, failures = 0;
+async function watch(){                                 // the server answers the moment the file changes, or after 20 seconds
+  for (;;) {
+    const away = !stage.clientWidth || document.hidden, t0 = performance.now(), asked = version;
+    let pause = away ? 1000 : 0, d = null;
+    try {
+      asking = new AbortController();
+      const r = await fetch('__md?v=' + encodeURIComponent(asked) + (away ? '' : '&wait=20'), { cache: 'no-store', signal: asking.signal });
+      if (r.status === 200) d = await r.json(); else if (!away && performance.now() - t0 < 100) pause = 400;
+      failures = 0; $('dot').classList.remove('off'); $('dot').title = 'Watching for changes';
+    } catch (e) {
+      if (e.name !== 'AbortError') { pause = 700; if (++failures > 2) { $('dot').classList.add('off'); $('dot').title = 'Viewer is not running'; setSave('viewer stopped — open the file again to resume'); } }
+    }
+    if (d) {
+      while (saving !== null || (grab && grab.moved)) await new Promise(r => setTimeout(r, 15));       // first finish our own save, or what is being dragged
+      if (version === asked) try { onDisk(d); } catch (e) { console.error(e); pause = 400; }          // otherwise it is older than what is here now: ask again
+    }
+    await new Promise(r => { wake = r; setTimeout(r, pause); });
+  }
+}
+function lookNow(){ if (asking) asking.abort(); if (wake) wake(); }        // back in view: do not wait for the next look
+
+// ================= 3. how big a bubble is =================
+const FS = [23, 17, 14.5, 14], WT = [700, 600, 400, 400], LINE = 1.32;     // letter size and weight: middle, main branches, the rest
+const probe = document.createElement('canvas').getContext('2d'), widths = new Map();
+let family = '';
+function widthOf(s, font){                              // of a word in letters 1 high; every word is measured once
+  const key = font + '\n' + s; let w = widths.get(key);
+  if (w === undefined) { probe.font = font.replace('@', 100); widths.set(key, w = probe.measureText(s).width / 100); }
+  return w;
+}
+function tokens(s, st = {}, out = []){                  // words, with **bold**, *italic*, `code`, [links](…) and <br>
+  const words = (t, st) => { for (const m of t.matchAll(/(\s*)(\S+)|\s+$/g)) if (m[2]) { out.push({ t: m[2], sp: !!m[1] || out.space, ...st }); out.space = false; } else out.space = true; };
+  if (!/[*_`[<]/.test(s)) { words(s, st); return out; }
+  const R = /\*\*(\S(?:[\s\S]*?\S)?)\*\*|(?<!\w)__(\S(?:[\s\S]*?\S)?)__(?!\w)|\*(\S(?:[^*]*?\S)?)\*|(?<!\w)_(\S(?:[^_]*?\S)?)_(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^()\s]+)\)|<br\s*\/?>/gi;
+  let at = 0;
+  for (let m; (m = R.exec(s)); at = R.lastIndex) {
+    words(s.slice(at, m.index), st);
+    if (m[0][0] === '<') { out.push({ br: true }); out.space = false; }
+    else if (m[5]) words(m[5], { ...st, c: 1 });
+    else if (m[6]) tokens(m[6], { ...st, u: m[7] }, out);
+    else tokens(m[1] || m[2] || m[3] || m[4], { ...st, ...(m[1] || m[2] ? { b: 1 } : { i: 1 }) }, out);
+  }
+  words(s.slice(at), st);
+  return out;
+}
+function flow(s, weight, fs, max, even){                // text set in lines no wider than max
+  const words = [];
+  for (const t of tokens(s)) {
+    if (t.br) { words.push({ br: true, w: 0 }); continue; }
+    t.f = (t.i ? 'italic ' : '') + (t.b ? Math.max(700, weight) : weight) + ' @px ' + (t.c ? 'Consolas,ui-monospace,monospace' : family); t.w = widthOf(t.t, t.f) * fs;
+    const p = words.at(-1);
+    if (p && !p.br && !t.sp) { p.parts.push(t); p.w += t.w; } else words.push({ parts: [t], w: t.w, gap: widthOf(' ', t.f) * fs });
+  }
+  for (let i = 0; i < words.length; i++) {              // a word wider than the bubble is cut
+    const p = words[i]; if (p.br || p.w <= max) continue;
+    const bits = [];
+    for (const t of p.parts) for (let n = Math.max(1, Math.floor(t.t.length * max / t.w)), j = 0; j < t.t.length; j += n) { const c = { ...t, t: t.t.slice(j, j + n) }; c.w = widthOf(c.t, c.f) * fs; bits.push({ parts: [c], w: c.w, gap: 0 }); }
+    bits[0].gap = p.gap; words.splice(i, 1, ...bits); i += bits.length - 1;
+  }
+  const wrap = limit => {
+    const rows = [[]]; let x = 0, widest = 0;
+    for (const p of words) {
+      if (p.br) { rows.push([]); x = 0; continue; }
+      if (x && x + p.gap + p.w > limit + .01) { rows.push([]); x = 0; }
+      x += (x ? p.gap : 0) + p.w; rows.at(-1).push(p); if (x > widest) widest = x;
+    }
+    return { rows, widest };
+  };
+  let best = wrap(max); const n = best.rows.length;
+  if (even && n > 1) for (let lo = Math.max(...words.map(p => p.w)), hi = best.widest, i = 0; i < 6 && hi - lo > 4; i++) {   // lines of about the same length look better
+    const mid = (lo + hi) / 2, r = wrap(mid); if (r.rows.length > n) lo = mid; else { hi = mid; best = r; }
+  }
+  const rows = best.rows.map(row => {                   // words that look the same are drawn in one go
+    const bits = []; let x = 0;
+    row.forEach((p, i) => {
+      if (i) x += p.gap;
+      p.parts.forEach((t, j) => {
+        const b = bits.at(-1);
+        if (b && b.f === t.f && b.u === t.u) b.t += (i && !j && p.gap ? ' ' : '') + t.t; else bits.push({ t: t.t, x, f: t.f, font: t.f.replace('@', tidy(fs)), u: t.u });
+        x += t.w;
+      });
+    });
+    return { bits, w: x };
+  });
+  return { rows, w: best.widest, h: n * fs * LINE, fs };
+}
+function measure(b){
+  const v = b.v, d = Math.min(b.depth, 3), fs = FS[d] * b.size;
+  const key = [d, b.size, b.width, b.check, b.text, ...b.notes].join('\n');
+  if (v.key === key) return;
+  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4;
+  v.set = flow(b.text || '…', WT[d], fs, Math.max(fs * 2, (b.width ? b.width - 2 * v.px : fs * 16) - v.lead), !b.width);
+  v.pw = b.width || Math.ceil(Math.max(fs * 2.6, v.set.w + 2 * v.px + v.lead)); v.ph = Math.ceil(v.set.h + 2 * v.py);
+  hang(b);
+}
+function hang(b){                                       // the comments hang under the bubble
+  const v = b.v; let y = v.ph; v.w = v.pw;
+  v.notes = b.notes.map(n => { const f = flow(n, 400, 12.5, 230, true), box = { y: y + 5, w: Math.ceil(f.w + 30), h: Math.ceil(f.h + 9), f }; y = box.y + box.h; v.w = Math.max(v.w, box.w + 8); return box; });
+  v.h = y;
+}
+
+// ================= 4. where the bubbles go =================
+// Branches fan out left and right of the middle. A bubble with `at` is pinned: that far from its parent,
+// and out of the row. `shift` nudges a bubble from the place it gets here.
+const GAP_X = 44, GAP_Y = 9, GAP_MAIN = 24;
+const SHAPE = { least: 640, tall: 1.2, mainLeast: 900, mainTall: 1.3 };     // how high a column gets before a next one starts, and how that grows with the map
+const AUTO = ['blue', 'green', 'orange', 'purple', 'teal', 'pink', 'yellow', 'red'];
+const midX = b => b.v.tx + b.v.pw / 2, midY = b => b.v.ty + b.v.ph / 2;
+
+function dressBranches(){                               // a colour and a side for every main branch; both stay put when others come and go
+  const mains = map.root.kids.filter(b => !b.free), used = Object.fromEntries(AUTO.map(t => [t, 0])), row = mains.filter(b => !b.at);
+  for (const b of mains) { const t = b.color || b.v.tone; if (t in used) used[t]++; }
+  for (const b of mains) if (!b.color && !b.v.tone) used[b.v.tone = AUTO.reduce((a, t) => used[t] < used[a] ? t : a)]++;
+  for (const b of all) b.tone = b.color || (b.depth === 0 ? '' : b.free ? 'grey' : b.depth === 1 ? b.v.tone : b.parent.tone);
+  const n = { left: 0, right: 0 };
+  for (const b of row) { b.where = b.side || b.v.side || ''; if (b.where) n[b.where]++; }
+  for (const b of row) { if (!b.where) n[b.where = n.right <= n.left ? 'right' : 'left']++; b.v.side = b.where; }
+}
+function freezeSides(leaving){                          // before a main branch is moved or removed: write down side and colour, so the others keep theirs
+  for (const b of map.root.kids) { if (b.draft || !b.v || b.free || b === leaving) continue; if (!b.side && !b.at) { b.side = b.v.side; b.dirty = true; } if (!b.color && b.v.tone) { b.color = b.v.tone; b.dirty = true; } }
+}
+
+function extent(b){                                     // the room a bubble and all under it takes: above and below its middle line, and in width
+  const v = b.v, kids = [];
+  if (!b.folded) for (const c of b.kids) { extent(c); if (!c.at) kids.push(c); }
+  b.A = v.ph / 2; b.B = v.h - v.ph / 2; b.W = v.w;
+  if (kids.length && b.parent) { const r = lay(kids, GAP_Y, SHAPE.tall, SHAPE.least, GAP_X, 0); b.A = Math.max(b.A, r.A); b.B = Math.max(b.B, r.B); b.W += r.W; }
+}
+// Bubbles that hang under the same one stand in a column. When that gets too tall they go on in a next column, so a
+// big map grows in both directions. Lines to the next columns run through a gap in the middle of the nearer ones.
+function columns(kids, gap, tall, least){
+  let T = -gap, S = 0; for (const c of kids) { const h = c.A + c.B + gap; T += h; S += h * (c.W + GAP_X); }
+  if (T <= least) return [kids];
+  let limit = least, h = 0; while (limit < Math.sqrt(S * tall)) limit *= 1.3;            // in steps, so things do not move with every bubble that is added
+  const cols = [[]];
+  for (const c of kids) { const x = c.A + c.B; if (h && h + x > limit) { cols.push([]); h = 0; } cols.at(-1).push(c); h += x + gap; }
+  if (cols.length > 1 && h < limit * .22) { const few = cols.pop(); cols.at(-1).push(...few); }                     // no last column with next to nothing in it
+  return cols;
+}
+function lay(kids, gap, tall, least, first, spread){    // gives every kid its place (ox, oy) from the outer edge and the middle line of the parent
+  const cols = columns(kids, gap, tall, least); let x = first, A = 0, B = 0, more = kids.length;
+  cols.forEach((col, j) => {
+    const hs = col.map(c => c.A + c.B), T = hs.reduce((a, h) => a + h + gap, -gap); more -= col.length;
+    let y = -T / 2, W = 0;
+    const slit = more ? Math.max(16, more * spread + 12) : 0;                          // the gap for the lines to the columns after this one
+    let n = 0, up = 0; if (slit) while (n < col.length && up + hs[n] / 2 < T / 2) up += hs[n++] + gap;             // how many go above it
+    if (slit) y = -slit / 2 - Math.max(0, up - gap);
+    col.forEach((c, i) => {
+      if (slit && i === n) y = slit / 2;
+      c.ox = x; c.oy = y + c.A; y += hs[i] + gap; W = Math.max(W, c.W);
+      c.rail = j ? { x: x - GAP_X - 14, y: spread * (i - (col.length - 1) / 2 + (cols.length > 2 ? j * .5 : 0)) } : null;
+      A = Math.max(A, c.A - c.oy); B = Math.max(B, c.oy + c.B);
+    });
+    x += W + GAP_X + 26;
+  });
+  return { A, B, W: x - GAP_X - 26 };
+}
+function dodge(kids, dir, base, walls){                 // main branches make room for bubbles that were pinned in their way
+  const free = (c, t, step) => { for (let i = 0; i <= walls.length; i++) { const l = dir > 0 ? base + c.ox : -base - c.ox - c.W, w = walls.find(w => w.l < l + c.W + 10 && w.r > l - 10 && w.t < t + c.A + c.B + 6 && w.b > t - 6); if (!w) break; t = step > 0 ? w.b + GAP_MAIN : w.t - GAP_MAIN - c.A - c.B; } return t; };
+  for (const x of new Set(kids.map(c => c.ox))) {
+    const col = kids.filter(c => c.ox === x); let low = -Infinity, high = Infinity;
+    for (const c of col.filter(c => c.oy >= 0)) { const t = free(c, Math.max(low, c.oy - c.A), 1); c.oy = t + c.A; low = t + c.A + c.B + GAP_MAIN; }
+    for (const c of col.filter(c => c.oy < 0).reverse()) { const t = free(c, Math.min(high - c.A - c.B, c.oy - c.A), -1); c.oy = t + c.A; high = t - GAP_MAIN; }
+  }
+}
+function put(b, x, y, dir){                             // x: the edge towards the parent; y: the middle line
+  const v = b.v; b.dir = dir;
+  if (b.shift) { x += b.shift[0]; y += b.shift[1]; }
+  v.tx = dir > 0 ? x : x - v.pw; v.ty = y - v.ph / 2;
+  if (b.folded) return;
+  for (const c of b.kids) if (!c.at) put(c, x + dir * (v.w + c.ox), y + c.oy, dir);
+  pins(b);
+}
+function pins(b){
+  for (const c of b.kids) if (c.at) { const dir = c.at[0] < 0 ? -1 : c.at[0] > 0 ? 1 : b.dir || 1; put(c, midX(b) + c.at[0] - dir * c.v.pw / 2, midY(b) + c.at[1], dir); }
+}
+function arrange(){
+  const r = map.root, v = r.v; whole = null;
+  dressBranches(); extent(r);
+  r.dir = 0; v.tx = -v.pw / 2; v.ty = -v.ph / 2;
+  if (r.folded) return;
+  const walls = r.kids.filter(c => c.at).map(c => { const d = c.at[0] < 0 ? -1 : 1, x = c.at[0] - d * c.v.pw / 2; return { l: d > 0 ? x : x - c.W, r: d > 0 ? x + c.W : x, t: c.at[1] - c.A, b: c.at[1] + c.B }; }).sort((a, b) => a.t - b.t);
+  for (const dir of [1, -1]) {
+    const row = r.kids.filter(c => !c.at && !c.free && (c.where === 'left') === (dir < 0)); if (!row.length) continue;
+    lay(row, GAP_MAIN, SHAPE.mainTall, SHAPE.mainLeast, GAP_X * 1.4, 3);
+    if (walls.length) dodge(row, dir, v.pw / 2, walls);
+    for (const c of row) put(c, dir * (v.pw / 2 + c.ox), c.oy, dir);
+  }
+  pins(r);
+  const parked = r.kids.filter(c => c.free && !c.at); if (!parked.length) return;           // loose bubbles without a place of their own wait in rows below the map
+  const waiting = new Set(parked.flatMap(shownUnder)), box = bounds(shown.filter(b => !waiting.has(b))), wide = Math.max(900, box.r - box.l), rows = [[]];
+  let w = 0, y = box.b + 70;
+  for (const c of parked) { if (w && w + c.W > wide) { rows.push([]); w = 0; } rows.at(-1).push(c); w += c.W + 26; }
+  for (const row of rows) {
+    let x = (box.l + box.r - row.reduce((s, c) => s + c.W + 26, -26)) / 2; const up = Math.max(...row.map(c => c.A));
+    for (const c of row) { put(c, x, y + up, 1); x += c.W + 26; }
+    y += up + Math.max(...row.map(c => c.B)) + 22;
+  }
+}
+let whole = null;                                        // the size of the whole map, worked out once per arrangement
+function bounds(list){
+  if (!list) return whole = whole || bounds(shown);
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const x of list) { const v = x.v, o = x.dir < 0 ? v.w - v.pw : 0; l = Math.min(l, v.tx - o); t = Math.min(t, v.ty); r = Math.max(r, v.tx - o + v.w); b = Math.max(b, v.ty + v.h); }
+  return { l, t, r, b };
+}
+
+// ----- after any change: sizes, places, and then everything glides there -----
+const ghosts = [];
+function refresh({ start = false, news = null, from = 'me', still = false } = {}){
+  if (!map) return;
+  index();
+  for (const b of all) if (editing && b.id === editing.id) { measureEditor(b); } else measure(b);
+  arrange();
+  const now = performance.now(), seen = new Set(shown.map(b => b.id));
+  for (const b of shown) if (!b.v.on) {                 // a new bubble grows out of the one it hangs under
+    const p = b.parent && b.parent.v, v = b.v; v.on = true;
+    if (start || still || !p || b.at) { v.x = v.tx; v.y = v.ty; } else { v.x = p.x + p.pw / 2 - v.pw / 2; v.y = p.y + p.ph / 2 - v.ph / 2; }
+  }
+  for (const [id, v] of views) if (v.on && !seen.has(id)) { v.on = false; if (!start) ghosts.push({ v: { ...v }, t: now }); }
+  if (views.size > all.length + 500) for (const id of views.keys()) if (!ids.has(id)) views.delete(id);
+  if (news) for (const b of [...news.fresh, ...news.changed]) { const x = ids.get(b.id); if (x) x.v.flash = { t: now, fresh: news.fresh.includes(b) }; }
+  if (news && news.fresh.length + news.changed.length) busy = now + FLASH;
+  if (sel) sel = ids.has(sel) ? front(ids.get(sel)).id : 0;
+  if (start) { sel = shown.length < 2 ? 1 : 0; showStart(); } else if (!still) settle(news, from);
+  glide(start || still);
+  mini.stale = true;
+  status(); if (!grab) buildTools();
+  if (shell && from === 'ai') shell.tabInfo(TAB, { name: meta.name, path: meta.path, changed: !start });
+}
+
+// ================= 5. the view: moving, zooming, and drawing =================
+const cam = { x: 0, y: 0, k: 1 }, GLIDE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220, FLASH = 2600, KMIN = .02, KMAX = 4;
+let ctx = screen2d, W = 0, H = 0, dpr = 1, auto = true;                 // auto: the map keeps itself in view until you move the view yourself
+let goal = null, camFrom = null, moving = false, moveT = 0, busy = 0, frame = 0, lateTimer = 0, look = null, hover = null;
+const mini = $('mini'), mtx = mini.getContext('2d'), miniMap = document.createElement('canvas');
+
+function resize(){
+  const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return false;
+  dpr = devicePixelRatio || 1;
+  if (W && (w !== W || h !== H)) { cam.x += (w - W) / 2; cam.y += (h - H) / 2; }
+  W = w; H = h; stale = true; canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  mini.width = 176 * dpr; mini.height = 112 * dpr; mini.stale = true;
+  return true;
+}
+const toMap = e => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left - cam.x) / cam.k, y: (e.clientY - r.top - cam.y) / cam.k }; };
+function lookAt(x, y, k = cam.k, jump = false){         // this point of the map in the middle of the window
+  goal = { x: W / 2 - x * k, y: H / 2 - y * k, k };
+  if (jump) { Object.assign(cam, goal); goal = null; } else { camFrom = { ...cam }; startMove(); }
+  draw(true);
+}
+const TOP = 58, SIDE = 40, BOTTOM = 46;                 // room kept free for the toolbar and the hint
+const fitK = b => Math.min((W - 2 * SIDE) / Math.max(1, b.r - b.l), (H - TOP - BOTTOM) / Math.max(1, b.b - b.t));
+const fitted = k => { const b = bounds(); return { x: W / 2 - (b.l + b.r) / 2 * k, y: (TOP + H - BOTTOM) / 2 - (b.t + b.b) / 2 * k, k }; };
+function fitAll(jump){
+  auto = true; goal = fitted(clamp(fitK(bounds()), KMIN, 1.15));
+  if (jump) { Object.assign(cam, goal); goal = null; } else startMove();
+  draw(true);
+}
+function showStart(){ if (!W && !resize()) return; const b = bounds(), k = fitK(b); if (k >= .55) fitAll(true); else { auto = true; lookAt(0, 0, .8, true); } }
+function reveal(list){                                  // move the view just enough to see these
+  const b = bounds(list), k = Math.min(cam.k, Math.max(.3, fitK(b))), g = goal || cam;
+  const l = b.l * g.k + g.x, r = b.r * g.k + g.x, t = b.t * g.k + g.y, u = b.b * g.k + g.y;
+  if (l >= SIDE / 2 && r <= W - SIDE / 2 && t >= TOP - 6 && u <= H - BOTTOM / 2) return;
+  if (k < g.k || r - l > W - 2 * SIDE || u - t > H - TOP - BOTTOM) return lookAt((b.l + b.r) / 2, (b.t + b.b) / 2, k);
+  const dx = l < SIDE ? SIDE - l : r > W - SIDE ? W - SIDE - r : 0, dy = t < TOP ? TOP - t : u > H - BOTTOM ? H - BOTTOM - u : 0;
+  goal = { x: g.x + dx, y: g.y + dy, k: g.k }; camFrom = { ...cam };
+}
+function settle(news, from){
+  if (!W) return;
+  const b = bounds(), k = fitK(b), g = goal || cam, touched = news ? [...news.fresh, ...news.changed].map(x => ids.get(x.id)).filter(x => x && x.v.on) : [];
+  const out = b.l * g.k + g.x < 8 || b.r * g.k + g.x > W - 8 || b.t * g.k + g.y < 8 || b.b * g.k + g.y > H - 8;
+  if (auto && !editing && k >= .55) { if (out || (g.k < 1 && k > g.k * 1.35)) { goal = fitted(clamp(k, .55, 1.15)); camFrom = { ...cam }; } }
+  else if (touched.length && (auto || store.get('follow', false)) && !editing) { const inside = touched.some(x => { const v = x.v; return v.tx * g.k + g.x > 0 && (v.tx + v.pw) * g.k + g.x < W && v.ty * g.k + g.y > 0 && (v.ty + v.ph) * g.k + g.y < H; }); if (!inside) reveal(touched.slice(0, 40)); }
+  else if (from === 'me' && sel && ids.has(sel) && ids.get(sel).v.on) reveal([ids.get(sel)]);
+}
+function startMove(){ moving = true; shifting = false; moveT = performance.now(); for (const b of shown) { const v = b.v; v.fx = v.x; v.fy = v.y; if (Math.abs(v.tx - v.x) + Math.abs(v.ty - v.y) > .3) shifting = true; } if (goal) camFrom = { ...cam }; }
+function glide(jump){
+  if (jump || !GLIDE) { for (const b of shown) { b.v.x = b.v.tx; b.v.y = b.v.ty; } if (goal) { Object.assign(cam, goal); goal = null; } moving = false; }
+  else startMove();
+  draw();
+}
+function draw(viewOnly){                                // viewOnly: nothing changed but the place you are looking at
+  if (!viewOnly) stale = true;
+  if (!frame) frame = requestAnimationFrame(t => tick(t, false));
+  clearTimeout(lateTimer);                              // a window in the background gets no frames: finish without them
+  lateTimer = setTimeout(() => { if (frame) { cancelAnimationFrame(frame); tick(performance.now(), true); } }, 400);
+}
+function tick(t, final){
+  frame = 0; clearTimeout(lateTimer);
+  if (!map || !stage.clientWidth) return;
+  if (devicePixelRatio !== dpr || stage.clientWidth !== W || stage.clientHeight !== H) resize();
+  if (moving) {
+    const p = final ? 1 : clamp((t - moveT) / GLIDE, 0, 1), e = 1 - (1 - p) ** 3, held = grab && grab.set;
+    for (const b of shown) if (!held || !held.has(b)) { const v = b.v; if (editing && b.id === editing.id) { v.x = v.tx; v.y = v.ty; } else { v.x = v.fx + (v.tx - v.fx) * e; v.y = v.fy + (v.ty - v.fy) * e; } }
+    if (goal) { cam.x = camFrom.x + (goal.x - camFrom.x) * e; cam.y = camFrom.y + (goal.y - camFrom.y) * e; cam.k = camFrom.k + (goal.k - camFrom.k) * e; if (p === 1) { Object.assign(cam, goal); goal = null; } }
+    if (p === 1) moving = false;
+  }
+  if (stale || shifting || t < busy || ghosts.length || linking || (grab && grab.set)) { scene(screen2d, cam, W, H, t); picture.cam = null; stale = false; }
+  else paintView(t);
+  overlay();
+  if (moving || t < busy || ghosts.length) draw(!(t < busy || ghosts.length));
+  if (!moving) shifting = false;
+}
+// Outlines and curves are slow for a graphics card. When there is a lot in view, scrolling and zooming therefore
+// move a finished picture that is somewhat larger than the window, and it is drawn sharply again when the view stands still.
+const picture = { c: document.createElement('canvas'), cam: null }, CROWD = 130, EDGE = .3; let inView = 0, stale = true, shifting = false, sharpen = 0;
+function paintView(t){
+  if (inView < CROWD && !picture.cam) return scene(screen2d, cam, W, H, t);
+  const c = picture.c, place = () => { const p = picture.cam, s = cam.k / p.k; return [(cam.x - (p.x + EDGE * W) * s) * dpr, (cam.y - (p.y + EDGE * H) * s) * dpr, s]; };
+  let [x, y, s] = picture.cam ? place() : [1, 1, 0];
+  if (s < .6 || s > 1.7 || x > 0 || y > 0 || x + c.width * s < canvas.width || y + c.height * s < canvas.height) {          // it does not cover the window (any more)
+    const w = Math.round(W * (1 + 2 * EDGE)), h = Math.round(H * (1 + 2 * EDGE));
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    picture.cam = { x: cam.x, y: cam.y, k: cam.k };
+    scene(picture.ctx = picture.ctx || c.getContext('2d', { alpha: false }), { x: cam.x + EDGE * W, y: cam.y + EDGE * H, k: cam.k }, w, h, t); [x, y, s] = place();
+  }
+  if (s === 1) { x = Math.round(x); y = Math.round(y); }
+  screen2d.setTransform(1, 0, 0, 1, 0, 0); screen2d.drawImage(c, x, y, c.width * s, c.height * s);
+  clearTimeout(sharpen); sharpen = setTimeout(() => draw(), 130);
+}
+
+const HUE = { red: 4, orange: 26, yellow: 46, green: 142, teal: 178, blue: 214, purple: 268, pink: 328, grey: 0 };
+function dress(){                                       // the colours of the current theme
+  const css = getComputedStyle(document.documentElement), get = n => css.getPropertyValue(n).trim(), dark = css.colorScheme === 'dark';
+  look = { dark, bg: get('--bg'), fg: get('--fg'), muted: get('--muted'), faint: get('--faint'), accent: get('--accent'), amber: get('--chg'), tone: {} };
+  for (const [name, h] of Object.entries(HUE)) {
+    const c = (s, l) => `hsl(${h} ${name === 'grey' ? 0 : s}% ${l}%)`;
+    look.tone[name] = dark ? { main: c(38, 27), fill: c(30, 19), edge: c(42, 48), line: c(36, 43), strong: c(56, 44) } : { main: c(82, 89), fill: c(78, 95.5), edge: c(50, 65), line: c(46, 69), strong: c(60, 41) };
+  }
+}
+function skin(b){                                       // fill, edge and letters of one bubble
+  const c = look.tone[b.tone];
+  if (!c) return b.star ? { fill: look.accent, edge: look.accent, ink: '#fff' } : { fill: look.fg, edge: look.fg, ink: look.bg };
+  return b.star || b.depth === 0 ? { fill: c.strong, edge: c.strong, ink: '#fff' } : { fill: b.depth === 1 ? c.main : c.fill, edge: c.edge, ink: look.fg };
+}
+let font = '';
+function drawText(f, x, y, room, ink, centred){
+  for (let i = 0; i < f.rows.length; i++) {
+    const row = f.rows[i], x0 = x + (centred ? (room - row.w) / 2 : 0), base = y + (i * LINE + 1) * f.fs;
+    for (const b of row.bits) {
+      if (font !== b.font) ctx.font = font = b.font;
+      ctx.fillStyle = ink; ctx.fillText(b.t, x0 + b.x, base);
+      if (b.u) ctx.fillRect(x0 + b.x, base + f.fs * .12, ctx.measureText(b.t).width, f.fs * .06);
+    }
+  }
+}
+const noteX = (b, n) => b.dir < 0 ? b.v.x + b.v.pw - 6 - n.w : b.v.x + 6;
+const edgeX = b => b.dir < 0 ? b.v.x - 13 : b.v.x + b.v.pw + 13;            // where the "+12" of a folded branch sits
+function drawBubble(b, k, t, solid = 1){
+  const v = b.v, c = skin(b), letters = v.fs * k, r = Math.min(v.ph / 2, v.fs * 1.15);
+  if (v.ph * k < 4) { ctx.fillStyle = c.edge; ctx.fillRect(v.x, v.y, v.pw, v.ph); return; }                     // far away: a coloured bar
+  const writing = editing && b.id === editing.id;
+  if (v.flash) {
+    const age = (t - v.flash.t) / FLASH;
+    if (age >= 1) v.flash = null; else { const o = Math.max(6, 3.5 / k); ctx.globalAlpha = .75 * (1 - Math.max(0, age)); ctx.fillStyle = v.flash.fresh ? '#2da44e' : look.amber; ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, r + o); ctx.fill(); ctx.globalAlpha = 1; }
+  }
+  if (!writing) {
+    const e = hover === b ? 1.3 : .7;
+    if (solid < 1) {                                     // a dragged bubble lets you see what is under it
+      ctx.beginPath(); ctx.roundRect(v.x, v.y, v.pw, v.ph, r); ctx.fillStyle = c.fill; ctx.globalAlpha = solid; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = c.edge; ctx.lineWidth = 2 * e; ctx.stroke();
+    } else {                                             // the border is a second filled shape: outlines are six times slower to draw
+      ctx.fillStyle = c.edge; ctx.beginPath(); ctx.roundRect(v.x - e, v.y - e, v.pw + 2 * e, v.ph + 2 * e, r + e); ctx.fill();
+      if (c.fill !== c.edge) { ctx.fillStyle = c.fill; ctx.beginPath(); ctx.roundRect(v.x + e, v.y + e, v.pw - 2 * e, v.ph - 2 * e, r - e); ctx.fill(); }
+    }
+    if (letters >= 3.2) {
+      if (b.check !== null) {
+        const s = v.fs * .92, x = v.x + v.px, y = v.y + v.py + (v.fs * LINE - s) / 2;
+        ctx.strokeStyle = ctx.fillStyle = c.ink; ctx.lineWidth = v.fs * .09; ctx.beginPath(); ctx.roundRect(x, y, s, s, s * .22); ctx.stroke();
+        if (b.check) { ctx.beginPath(); ctx.moveTo(x + s * .22, y + s * .52); ctx.lineTo(x + s * .43, y + s * .73); ctx.lineTo(x + s * .8, y + s * .27); ctx.stroke(); }
+      }
+      if (b.check) ctx.globalAlpha = .55;
+      drawText(v.set, v.x + v.px + v.lead, v.y + v.py, v.pw - 2 * v.px - v.lead, c.ink, b.depth < 2); ctx.globalAlpha = 1;
+    }
+  }
+  for (const n of v.notes) {
+    const x = noteX(b, n), y = v.y + n.y;
+    ctx.globalAlpha = look.dark ? .26 : .3; ctx.fillStyle = look.amber; ctx.beginPath(); ctx.roundRect(x, y, n.w, n.h, 6); ctx.fill(); ctx.globalAlpha = 1;
+    ctx.fillRect(x, y + 3, 3, n.h - 6);
+    if (12 * k >= 3.2) { if (font !== '600 12px system-ui') ctx.font = font = '600 12px system-ui'; ctx.fillStyle = look.fg; ctx.fillText('✎', x + 9, y + 4 + 12.5); drawText(n.f, x + 23, y + 4, 0, look.fg, false); }
+  }
+  if (b.folded && b.under) {
+    const x = edgeX(b), y = v.y + v.ph / 2, s = '+' + b.under; ctx.font = font = '600 11px system-ui';
+    const w = Math.max(20, ctx.measureText(s).width + 11); ctx.beginPath(); ctx.roundRect(b.dir < 0 ? x + 10 - w : x - 10, y - 10, w, 20, 10); ctx.fillStyle = look.tone[b.tone || 'grey'].strong; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(s, (b.dir < 0 ? x + 10 - w : x - 10) + w / 2, y + 4); ctx.textAlign = 'left';
+  }
+}
+function wire(path, a, c, far, b){                       // the line from a bubble to one under it
+  if (b && b.rail && !b.at && !(grab && grab.set && grab.set.has(b))) {                    // through the gap between the nearer columns, then to its place
+    const d = b.dir, x1 = b.depth === 1 ? a.x + (d > 0 ? a.pw : 0) : d > 0 ? a.x + a.w : a.x + a.pw - a.w, x2 = d > 0 ? c.x : c.x + c.pw, rx = x1 + d * b.rail.x, y1 = a.y + a.ph / 2 + b.rail.y, y2 = c.y + c.ph / 2, m = (rx + x2) / 2;
+    if ((x2 - rx) * d > 6) { path.moveTo(b.depth === 1 ? x1 : d > 0 ? a.x + a.pw : a.x, y1); path.lineTo(rx, y1); if (far) path.lineTo(x2, y2); else path.bezierCurveTo(m, y1, m, y2, x2, y2); return; }
+  }
+  const ay = a.y + a.ph / 2, cy = c.y + c.ph / 2, right = c.x + c.pw / 2 >= a.x + a.pw / 2, x1 = right ? a.x + a.pw : a.x, x2 = right ? c.x : c.x + c.pw;
+  if (far) { path.moveTo(x1, ay); path.lineTo(x2, cy); }
+  else if ((x2 - x1) * (right ? 1 : -1) > 8) { const m = (x1 + x2) / 2; path.moveTo(x1, ay); path.bezierCurveTo(m, ay, m, cy, x2, cy); }
+  else { const up = cy < ay, ax = a.x + a.pw / 2, cx = c.x + c.pw / 2, y1 = up ? a.y : a.y + a.ph, y2 = up ? c.y + c.ph : c.y, m = (y1 + y2) / 2; path.moveTo(ax, y1); path.bezierCurveTo(ax, m, cx, m, cx, y2); }
+}
+const front = b => { let out = b; for (let p = b.parent; p; p = p.parent) if (p.folded) out = p; return out; };    // a folded branch stands in for what is in it
+function leave(v, x, y, gap){                           // where the line from the middle of a bubble towards (x, y) comes out
+  const cx = v.x + v.pw / 2, cy = v.y + v.ph / 2, dx = x - cx, dy = y - cy, s = Math.min(1, (v.pw / 2 + gap) / Math.abs(dx || 1e-6), (v.ph / 2 + gap) / Math.abs(dy || 1e-6));
+  return [cx + dx * s, cy + dy * s];
+}
+function drawArrow(a, b, hot, k){
+  const ax = a.x + a.pw / 2, ay = a.y + a.ph / 2, bx = b.x + b.pw / 2, by = b.y + b.ph / 2, d = Math.hypot(bx - ax, by - ay) || 1, bend = Math.min(70, d * .2), path = new Path2D();
+  let mx = (ax + bx) / 2 - (by - ay) / d * bend, my = (ay + by) / 2 + (bx - ax) / d * bend, [x1, y1] = leave(a, mx, my, 2), [x2, y2] = leave(b, mx, my, 5), midX = (x1 + 2 * mx + x2) / 4, midY = (y1 + 2 * my + y2) / 4;
+  path.moveTo(x1, y1);
+  if (b.pw && Math.min(a.x + a.pw, b.x + b.pw) - Math.max(a.x, b.x) > Math.min(a.pw, b.pw) * .4) {        // one above the other: go around the outside, not behind the bubbles in between
+    const out = ax + bx >= 0 ? 1 : -1; path.moveTo(x1 = out > 0 ? a.x + a.pw + 2 : a.x - 2, y1 = ay); x2 = out > 0 ? b.x + b.pw + 5 : b.x - 5; y2 = by;
+    mx = (out > 0 ? Math.max(x1, x2) : Math.min(x1, x2)) + out * (24 + Math.min(70, Math.abs(by - ay) * .16)); my = by;
+    path.bezierCurveTo(mx, y1, mx, y2, x2, y2); midX = (x1 + 6 * mx + x2) / 8; midY = (y1 + y2) / 2;
+  } else path.quadraticCurveTo(mx, my, x2, y2);
+  ctx.strokeStyle = ctx.fillStyle = hot ? look.accent : look.muted; ctx.lineWidth = Math.max(hot ? 2.6 : 1.8, .8 / k); ctx.setLineDash([7, 5]); ctx.stroke(path); ctx.setLineDash([]);
+  const g = Math.atan2(y2 - my, x2 - mx), s = 10; ctx.beginPath(); ctx.moveTo(x2 + Math.cos(g) * 3, y2 + Math.sin(g) * 3); ctx.lineTo(x2 - s * Math.cos(g - .45), y2 - s * Math.sin(g - .45)); ctx.lineTo(x2 - s * Math.cos(g + .45), y2 - s * Math.sin(g + .45)); ctx.fill();
+  return { path, x: midX, y: midY };
+}
+let arrows = [];
+function scene(target, cam, W, H, t){                   // draws everything that is in view for this camera
+  ctx = target; inView = 0;
+  const k = cam.k, l = -cam.x / k, u = -cam.y / k, r = l + W / k, d = u + H / k;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = look.bg; ctx.fillRect(0, 0, W, H); font = '';
+  let step = 28 * k; while (step < 18) step *= 2;       // a faint grid of dots, so you can see the view move
+  ctx.fillStyle = look.faint; ctx.beginPath();
+  for (let x = ((cam.x % step) + step) % step; x < W; x += step) for (let y = ((cam.y % step) + step) % step; y < H; y += step) ctx.rect(x - .75, y - .75, 1.5, 1.5);
+  ctx.fill();
+  ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * cam.x, dpr * cam.y); ctx.lineCap = 'butt';
+
+  let list = shown;
+  if (k < .12) {                                         // far away many bubbles fall on the same row of pixels: draw one of them
+    const row = new Map(), px = k * dpr;
+    list = shown.filter(b => { if (b.v.ph * px > 1.5) return true; const lane = b.depth * 2 + (b.dir < 0), y = Math.round(b.v.y * px); if (row.get(lane) === y) return false; row.set(lane, y); return true; });
+  }
+  const wires = new Map(), far = k < .12;                // lines first, all of one colour in one go
+  for (const b of list) {
+    if (!b.parent || b.free) continue;
+    const p = b.parent.v, v = b.v;
+    if (Math.max(p.x + p.pw, v.x + v.pw) < l || Math.min(p.x, v.x) > r || Math.max(p.y + p.ph, v.y + v.ph) < u || Math.min(p.y, v.y) > d) continue;       // the line is outside the window
+    const key = b.tone + (b.depth === 1 ? '+' : ''); let path = wires.get(key); if (!path) wires.set(key, path = new Path2D());
+    wire(path, p, v, far, b);
+  }
+  for (const [key, path] of wires) { const main = key.endsWith('+'); ctx.strokeStyle = look.tone[main ? key.slice(0, -1) : key].line; ctx.lineWidth = Math.max(main ? 2.8 : 1.8, .95 / k / dpr); ctx.stroke(path); }
+  arrows = [];
+  for (const b of linked) for (const to of b.to) if (typeof to !== 'string') {
+    const a = front(b), c = front(to); if (a === c || !a.v.on || !c.v.on) continue;
+    arrows.push({ from: b, to, ...drawArrow(a.v, c.v, picked && picked.from === b.id && picked.to === to.id, k) });
+  }
+  for (const g of ghosts) { const a = 1 - (t - g.t) / 160; if (a <= 0) continue; ctx.globalAlpha = a * .5; ctx.fillStyle = look.muted; ctx.beginPath(); ctx.roundRect(g.v.x, g.v.y, g.v.pw, g.v.ph, 12); ctx.fill(); ctx.globalAlpha = 1; }
+  while (ghosts.length && t - ghosts[0].t >= 160) ghosts.shift();
+  const held = grab && grab.moved && grab.set, top = [];
+  for (const b of list) {
+    const v = b.v; if (v.x - v.w > r || v.x + v.w + 40 < l || v.y > d || v.y + v.h < u) continue;
+    inView++; if (held && held.has(b)) top.push(b); else drawBubble(b, k, t);
+  }
+  const drop = grab && grab.drop;
+  if (drop) {
+    ctx.strokeStyle = look.accent; ctx.lineWidth = 3 / Math.min(1, k);
+    if (drop.kind === 'under') { const v = drop.to.v; ctx.beginPath(); ctx.roundRect(v.x - 4, v.y - 4, v.pw + 8, v.ph + 8, Math.min(v.ph / 2, v.fs * 1.15) + 4); ctx.stroke(); }
+    if (drop.kind === 'order') { ctx.beginPath(); ctx.moveTo(drop.x, drop.y); ctx.lineTo(drop.x + drop.dir * 90, drop.y); ctx.stroke(); }
+  }
+  for (const b of top) { if (b === grab.b) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 16 * dpr; ctx.shadowOffsetY = 4 * dpr; } drawBubble(b, k, t, .78); ctx.shadowColor = 'transparent'; }
+  const s = ids.get(sel);
+  if (s && s.v.on && !(editing && editing.id === sel)) { const v = s.v, o = 3.5; ctx.strokeStyle = look.accent; ctx.lineWidth = Math.max(2.2, 2 / k); ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, Math.min(v.ph / 2, v.fs * 1.15) + o); ctx.stroke(); }
+  if (hits.length) { ctx.strokeStyle = look.amber; ctx.lineWidth = Math.max(3, 2 / k); for (const b of hits) if (b.v.on) { const v = b.v; ctx.beginPath(); ctx.roundRect(v.x - 2, v.y - 2, v.pw + 4, v.ph + 4, Math.min(v.ph / 2, v.fs * 1.15) + 2); ctx.stroke(); } }
+  if (linking && linking.x !== undefined) { const a = ids.get(linking.from); if (a) drawArrow(a.v, { x: linking.x, y: linking.y, pw: 0, ph: 0 }, true, k); }
+  ctx = screen2d;
+}
+function overlay(){                                     // the parts that are ordinary page elements, put in their place over the drawing
+  const k = cam.k, b = ids.get(sel), at = (el, x, y) => { el.style.left = x + 'px'; el.style.top = y + 'px'; };
+  if (editing) { const v = views.get(editing.id); ed.style.transform = `translate(${cam.x + v.x * k}px,${cam.y + v.y * k}px) scale(${k})`; }
+  const busyHands = editing || linking || (grab && grab.moved && !grab.sizing), on = b && b.v.on && !busyHands;
+  for (const id of ['gsize', 'gwide', 'tools']) $(id).hidden = !on;
+  if (on) {
+    const v = b.v, x = cam.x + v.x * k, y = cam.y + v.y * k, w = v.pw * k, h = v.ph * k, left = b.dir < 0;
+    at($('gsize'), left ? x - 5 : x + w + 5, y + h + 5); $('gsize').style.cursor = left ? 'nesw-resize' : 'nwse-resize'; at($('gwide'), left ? x - 4 : x + w + 4, y + h / 2 - 3);
+  }
+  const a = picked && arrows.find(a => a.from.id === picked.from && a.to.id === picked.to); $('cut').hidden = !a;
+  if (a) at($('cut'), cam.x + a.x * k, cam.y + a.y * k);
+  if (noteFor && !$('note').hidden) placeNote();
+  $('pct').textContent = Math.round(k * 100) + '%';
+  drawMini();
+}
+function drawMini(){                                    // a small overview for maps that do not fit in the window
+  const b = bounds(), k = cam.k, all = b.l * k + cam.x > -30 && b.r * k + cam.x < W + 30 && b.t * k + cam.y > -30 && b.b * k + cam.y < H + 30;
+  mini.hidden = all || W < 700 || shown.length < 2;
+  if (mini.hidden) return;
+  const mw = 176, mh = 112, s = Math.min((mw - 12) / (b.r - b.l), (mh - 12) / (b.b - b.t)), ox = (mw - (b.r - b.l) * s) / 2 - b.l * s, oy = (mh - (b.b - b.t) * s) / 2 - b.t * s;
+  mini.k = s; mini.ox = ox; mini.oy = oy;
+  if (mini.stale) {
+    mini.stale = false; miniMap.width = mini.width; miniMap.height = mini.height;
+    const c = miniMap.getContext('2d'); c.scale(dpr, dpr);
+    for (const x of shown) { c.fillStyle = x.tone ? look.tone[x.tone].edge : look.fg; c.fillRect(ox + x.v.tx * s, oy + x.v.ty * s, Math.max(1.2, x.v.pw * s), Math.max(1.2, x.v.ph * s)); }
+  }
+  mtx.setTransform(1, 0, 0, 1, 0, 0); mtx.clearRect(0, 0, mini.width, mini.height); mtx.drawImage(miniMap, 0, 0); mtx.scale(dpr, dpr);
+  mtx.strokeStyle = look.accent; mtx.lineWidth = 1.5; mtx.strokeRect(ox - cam.x / k * s, oy - cam.y / k * s, W / k * s, H / k * s);
+}
+function zoomAt(x, y, k){                               // zoom with this point of the window staying where it is
+  k = clamp(k, KMIN, KMAX); goal = null; auto = false;
+  cam.x = x - (x - cam.x) * k / cam.k; cam.y = y - (y - cam.y) * k / cam.k; cam.k = k; draw(true);
+}
+stage.addEventListener('wheel', e => {
+  if (e.target.closest('#note, #find')) return;
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect(), px = e.deltaMode === 1 ? 33 : 1, dx = e.deltaX * px, dy = e.deltaY * px;
+  if (e.ctrlKey) zoomAt(e.clientX - r.left, e.clientY - r.top, cam.k * Math.exp(-dy * (Math.abs(dy) >= 50 ? .0022 : .011)));     // pinch, or Ctrl + wheel
+  else if (!dx && Math.abs(dy) >= 60 && Number.isInteger(dy)) zoomAt(e.clientX - r.left, e.clientY - r.top, cam.k * Math.exp(-dy * .0018));       // a mouse wheel zooms
+  else { goal = null; auto = false; cam.x -= dx; cam.y -= dy; draw(true); }                                                                 // two fingers on a touchpad move the view
+}, { passive: false });
+$('zin').onclick = () => zoomAt(W / 2, H / 2, cam.k * 1.25);
+$('zout').onclick = () => zoomAt(W / 2, H / 2, cam.k / 1.25);
+$('pct').onclick = () => zoomAt(W / 2, H / 2, 1);
+$('fit').onclick = () => fitAll();
+const miniMove = e => { const r = mini.getBoundingClientRect(); auto = false; goal = null; const x = (e.clientX - r.left - mini.ox) / mini.k, y = (e.clientY - r.top - mini.oy) / mini.k; cam.x = W / 2 - x * cam.k; cam.y = H / 2 - y * cam.k; draw(true); };
+mini.addEventListener('pointerdown', e => { mini.setPointerCapture(e.pointerId); miniMove(e); });
+mini.addEventListener('pointermove', e => { if (mini.hasPointerCapture(e.pointerId)) miniMove(e); });
+
+// ================= 6. the mouse: select, drag, resize, connect =================
+let sel = 0, grab = null, linking = null, picked = null;         // picked: the arrow that was clicked
+const fingers = new Map();
+const get = id => ids.get(id);
+
+function pick(x, y){                                    // what is at this point of the map
+  for (let i = shown.length - 1; i >= 0; i--) {
+    const b = shown[i], v = b.v;
+    if (x < v.x - v.w - 40 || x > v.x + v.w + 40 || y < v.y - 6 || y > v.y + v.h + 4) continue;
+    if (x > v.x - 3 && x < v.x + v.pw + 3 && y > v.y - 3 && y < v.y + v.ph + 3) return { b, part: b.check !== null && x < v.x + v.px + v.fs * 1.1 ? 'check' : 'bubble' };
+    if (b.folded && b.under && Math.abs(x - edgeX(b)) < 24 && Math.abs(y - v.y - v.ph / 2) < 13) return { b, part: 'fold' };
+    for (let j = 0; j < v.notes.length; j++) { const n = v.notes[j], nx = noteX(b, n); if (x > nx && x < nx + n.w && y > v.y + n.y && y < v.y + n.y + n.h) return { b, part: 'note', i: j }; }
+  }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.lineWidth = 14 / cam.k;
+  const a = arrows.find(a => ctx.isPointInStroke(a.path, x, y)); ctx.restore();
+  return a ? { arrow: a } : null;
+}
+function select(id){ sel = id; picked = null; if (!editing) sink.focus({ preventScroll: true }); buildTools(); hint(); draw(); }
+
+canvas.addEventListener('mousedown', e => e.preventDefault());                              // keeps the focus where it is
+canvas.addEventListener('pointerdown', e => {
+  fingers.set(e.pointerId, e);
+  if (editing) commit(); closeNote();
+  if (fingers.size === 2) { const [a, b] = [...fingers.values()]; if (grab && grab.moved && grab.set) dropGrab(false); grab = { pinch: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), k: cam.k }; return; }
+  const p = toMap(e), hit = pick(p.x, p.y);
+  canvas.setPointerCapture(e.pointerId); sink.focus({ preventScroll: true });
+  if (linking) { const from = linking.from; linking = null; stage.style.cursor = ''; if (hit && hit.b && hit.b.id !== from) connect(from, hit.b.id); else draw(); hint(); return; }
+  if (hit && hit.arrow) { select(0); picked = { from: hit.arrow.from.id, to: hit.arrow.to.id }; draw(); return; }
+  if (hit && e.button === 0) select(hit.b.id);
+  grab = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, hit, moved: false, b: hit && hit.part === 'bubble' && hit.b.parent && e.button === 0 ? hit.b : null };
+});
+canvas.addEventListener('pointermove', e => {
+  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e);
+  if (grab && grab.pinch) {
+    if (fingers.size < 2) return;
+    const [a, b] = [...fingers.values()], r = canvas.getBoundingClientRect(), x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top;
+    if (grab.px !== undefined) { cam.x += x - grab.px; cam.y += y - grab.py; }
+    grab.px = x; grab.py = y; zoomAt(x, y, grab.k * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / grab.pinch); return;
+  }
+  const p = toMap(e);
+  if (linking) { const h = pick(p.x, p.y); linking.x = p.x; linking.y = p.y; hover = h && h.b || null; draw(); return; }
+  if (!grab) {
+    const h = pick(p.x, p.y), b = h && h.b || null;
+    stage.style.cursor = h ? 'pointer' : ''; if (b !== hover) { hover = b; draw(); }
+    return;
+  }
+  const dx = e.clientX - grab.x, dy = e.clientY - grab.y;
+  if (!grab.moved) {
+    if (Math.hypot(dx, dy) < 5) return;
+    grab.moved = true; goal = null; hover = null;
+    if (grab.b) { grab.set = new Set(shownUnder(grab.b)); grab.from = [...grab.set].map(b => [b.v, b.v.x, b.v.y]); stage.style.cursor = 'grabbing'; } else { auto = false; stage.style.cursor = 'grabbing'; }
+  }
+  if (grab.b) { for (const [v, x, y] of grab.from) { v.x = x + dx / cam.k; v.y = y + dy / cam.k; } grab.drop = dropFor(grab.b, p.x, p.y); }
+  else { cam.x = grab.cx + dx; cam.y = grab.cy + dy; }
+  draw(!grab.b);
+});
+function follow(url){                                   // Ctrl+click on a link: a web page, or another file next to this one (opens as a tab)
+  if (/^(https?|mailto):/i.test(url)) open(url, '_blank');
+  else if (shell && /\.(md|markdown|txt)(#.*)?$/i.test(url)) shell.openPath(/^([a-z]:|[\\/])/i.test(url) ? url : meta.path.replace(/[^\\/]*$/, '') + decodeURI(url.replace(/#.*$/, '')));
+}
+const shownUnder = b => b.folded ? [b] : [b, ...b.kids.flatMap(shownUnder)];
+function release(e){
+  fingers.delete(e.pointerId);
+  const g = grab; if (!g || g.pinch) { if (!fingers.size) grab = null; return; }
+  stage.style.cursor = '';
+  if (g.moved && g.b) dropGrab(e.type === 'pointerup');
+  else {
+    grab = null;
+    if (!g.moved && e.type === 'pointerup') {
+      const h = g.hit;
+      if (!h) select(0);
+      else if (h.part === 'fold') toggleFold(h.b.id);
+      else if (h.part === 'note') openNote(h.b.id, h.i);
+      else if (h.part === 'check') { const id = h.b.id; change(() => { const b = get(id); if (!b) return false; b.check = !b.check; b.dirty = true; }); }
+      else if (e.ctrlKey || e.metaKey) { const link = h.b.v.set.rows.flatMap(r => r.bits).find(b => b.u); if (link) follow(link.u); }
+    }
+    draw();
+  }
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('dblclick', e => {
+  const p = toMap(e), h = pick(p.x, p.y);
+  if (h && h.b && h.part === 'bubble') startEdit(h.b.id);
+  else if (!h) newBubble(1, map.root.kids.length, { at: [Math.round(p.x / 10) * 10, Math.round(p.y / 10) * 10], loose: true });     // a thought that has no place yet
+});
+
+// Where a dragged bubble would land. On another bubble: the middle hangs it under that one, the top or
+// bottom edge puts it before or after it. Near its own row: somewhere else in the row. Otherwise: just there.
+function dropFor(b, px, py){
+  const v = b.v, mx = v.x + v.pw / 2, my = v.y + v.ph / 2;
+  for (let i = shown.length - 1; i >= 0; i--) {
+    const o = shown[i], w = o.v;
+    if (grab.set.has(o) || px < w.x - 6 || px > w.x + w.pw + 6 || py < w.y - 4 || py > w.y + w.ph + 4) continue;
+    const at = (py - w.y) / w.ph;
+    if (!o.parent || o.at || o.free || (at > .28 && at < .72)) return { kind: 'under', to: o };
+    const row = rowOf(o.parent, b, o.where);
+    return between(o.parent, row, row.indexOf(o) + (at > .5 ? 1 : 0), o.where, o.dir, at > .5);
+  }
+  if (b.free) return { kind: 'free' };
+  const p = b.parent, main = p.id === 1, side = main ? (mx < 0 ? 'left' : 'right') : '', dir = main ? (mx < 0 ? -1 : 1) : p.dir || 1, row = rowOf(p, b, side);
+  const edge = dir > 0 ? v.x : v.x + v.pw;
+  if (!row.length) { const d = between(p, row, 0, side, dir); return Math.abs(edge - d.x) < 75 && Math.abs(my - midY(p)) < 60 ? d : { kind: 'free' }; }
+  const col = row.filter(c => Math.abs(faceOf(c, dir) - edge) < 75); if (!col.length) return { kind: 'free' };            // the column it is near
+  if (my < col[0].v.ty - 50 || my > col.at(-1).v.ty + col.at(-1).v.ph + 50) return { kind: 'free' };
+  const c = col.find(c => my < midY(c));
+  return c ? between(p, row, row.indexOf(c), side, dir, false) : between(p, row, row.indexOf(col.at(-1)) + 1, side, dir, true);
+}
+const faceOf = (c, dir) => (dir > 0 ? c.v.tx : c.v.tx + c.v.pw) - (c.shift ? c.shift[0] : 0);
+const rowOf = (p, not, side) => p.kids.filter(c => c !== not && !c.at && !c.free && !c.draft && (p.id !== 1 || c.where === side));     // the bubbles the app places under p, on one side
+function between(p, row, i, side, dir, after){          // the spot before number i of a row; `after`: shown right under the previous one
+  const next = row[i], prev = row[i - 1], by = (after ? prev : next) || prev || next, same = next && prev && Math.abs(faceOf(next, dir) - faceOf(prev, dir)) < 8 && next.v.ty > prev.v.ty;
+  const x = by ? faceOf(by, dir) : p.v.tx + (dir > 0 ? p.v.pw : 0) + dir * GAP_X;
+  const y = same ? (prev.v.ty + prev.v.ph + next.v.ty) / 2 : by === next && next ? next.v.ty - 6 : by ? by.v.ty + by.v.ph + 6 : midY(p);
+  return { kind: 'order', pid: p.id, next: next ? next.id : 0, prev: prev ? prev.id : 0, side: p.id === 1 ? side : '', dir, x, y };
+}
+function dropGrab(done){
+  const { b, drop } = grab, id = b.id; grab = null;
+  if (!done || !drop) { refresh(); return; }
+  if (drop.kind === 'under') hangUnder(id, drop.to.id);
+  else if (drop.kind === 'free') {
+    const p = b.parent, x = Math.round((b.v.x + b.v.pw / 2 - midX(p)) / 10) * 10, y = Math.round((b.v.y + b.v.ph / 2 - midY(p)) / 10) * 10;
+    change(() => { const b = get(id); if (!b) return false; if (b.parent.id === 1 && !b.at && !b.free) freezeSides(); b.at = [x, y]; b.shift = null; b.side = ''; b.dirty = true; });
+  } else {
+    const row = rowOf(b.parent, null, drop.side), i = row.indexOf(b);
+    if (drop.pid === b.parent.id && !b.at && !b.shift && i >= 0 && (row[i + 1] ? row[i + 1].id : 0) === drop.next) { refresh(); return; }      // back where it was
+    change(() => {
+      const b = get(id), p = get(drop.pid); if (!b || !p || branch(b).includes(p)) return false;
+      if (drop.pid === 1 || b.parent.id === 1) freezeSides(drop.pid === 1 ? null : b);
+      takeOut(b); b.at = b.shift = null; b.loose = false; b.side = b.v.side = drop.side;
+      const n = p.kids.findIndex(c => c.id === drop.next), q = p.kids.findIndex(c => c.id === drop.prev);
+      insert(p, n >= 0 ? n : q >= 0 ? q + 1 : p.kids.length, b);
+    });
+  }
+}
+function hangUnder(id, to){
+  change(() => {
+    const b = get(id), p = get(to); if (!b || !p || branch(b).includes(p)) return false;
+    if (b.parent.id === 1 && !b.free) freezeSides(b);
+    takeOut(b); b.at = b.shift = null; b.side = ''; b.v.side = ''; b.loose = false;
+    if (p.folded) { p.folded = false; p.dirty = true; }
+    insert(p, p.kids.length, b);
+  });
+}
+function detach(id){                                    // make it a loose bubble, right where it is
+  const x = Math.round(midX(get(id)) / 10) * 10, y = Math.round(midY(get(id)) / 10) * 10;
+  change(() => {
+    const b = get(id); if (!b || !b.parent) return false;
+    if (b.parent.id === 1) freezeSides(b);
+    takeOut(b); b.at = [x, y]; b.shift = null; b.side = ''; b.loose = true; insert(map.root, map.root.kids.length, b);
+  });
+}
+function connect(from, to){                             // an arrow; a second time takes it away again
+  change(() => { const a = get(from), b = get(to); if (!a || !b) return false; if (a.to.includes(b)) a.to = a.to.filter(t => t !== b); else a.to = [...a.to, b]; a.toNames = []; a.dirty = true; });
+}
+
+// ----- the two handles on the selected bubble -----
+for (const [el, what] of [[$('gsize'), 'size'], [$('gwide'), 'width']]) {
+  el.addEventListener('pointerdown', e => {
+    const b = get(sel); if (!b) return;
+    e.preventDefault(); el.setPointerCapture(e.pointerId);
+    const v = b.v, r = canvas.getBoundingClientRect(), left = b.dir < 0, mid = !b.dir || !!b.at;
+    grab = { sizing: true, moved: true, b, x: e.clientX, size: b.size, width: b.width, w: v.pw, times: mid ? 2 : 1, dir: left ? -1 : 1,
+             ax: r.left + cam.x + (mid ? v.x + v.pw / 2 : left ? v.x + v.pw : v.x) * cam.k, ay: r.top + cam.y + (v.y + v.ph / 2) * cam.k };
+    grab.far = Math.hypot(e.clientX - grab.ax, e.clientY - grab.ay);
+  });
+  el.addEventListener('pointermove', e => {
+    if (!grab || !grab.sizing || !el.hasPointerCapture(e.pointerId)) return;
+    const b = grab.b;
+    if (what === 'size') {
+      b.size = clamp(Math.round(grab.size * Math.hypot(e.clientX - grab.ax, e.clientY - grab.ay) / Math.max(12, grab.far) * 10) / 10, .5, 6);
+      if (grab.width) b.width = Math.round(clamp(grab.width * b.size / grab.size, 40, 2000) / 10) * 10;
+    } else b.width = Math.round(clamp(grab.w + (e.clientX - grab.x) * grab.dir * grab.times / cam.k, b.v.fs * 3, 2000) / 10) * 10;
+    refresh({ still: true });
+  });
+  const end = e => {
+    if (!grab || !grab.sizing) return;
+    const { b, size, width } = grab, now = { size: b.size, width: b.width }; grab = null; b.size = size; b.width = width;
+    restyle(b.id, e.type === 'pointerup' ? now : {}, true);
+  };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  el.addEventListener('dblclick', () => restyle(sel, what === 'size' ? { size: 1 } : { width: 0 }));
+  el.addEventListener('mousedown', e => e.preventDefault());
+}
+
+// ================= 7. writing in a bubble =================
+let editing = null;                                     // { id, before }, and for a bubble that is not in the file yet: fresh, draft, parent, index
+function openEditor(b, value, pickAll){
+  const d = Math.min(b.depth, 3), c = skin(b), fs = FS[d] * b.size;
+  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * 1.15 + 'px', background: c.fill, borderColor: c.edge, color: c.ink, caretColor: c.ink,
+    width: b.width ? b.width + 'px' : 'max-content', maxWidth: b.width ? 'none' : fs * (16 + 1.72) + 'px', textAlign: b.depth < 2 ? 'center' : 'left' });
+  ed.textContent = value; ed.hidden = false; refresh(); overlay();
+  if (fs * cam.k < 8) { auto = false; lookAt(midX(b), midY(b), 14 / fs); } else reveal([b]);
+  ed.focus({ preventScroll: true });
+  const s = getSelection(); s.selectAllChildren(ed); if (!pickAll) s.collapseToEnd();
+  $('note').hidden = true; hint(); draw();
+}
+function measureEditor(b){ const v = b.v, d = Math.min(b.depth, 3); v.key = null; v.fs = FS[d] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = 0; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight || v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
+function startEdit(id, pickAll = false){
+  if (editing) commit();
+  const b = get(id); if (!b) return;
+  sel = id; picked = null; editing = { id, before: b.text };
+  openEditor(b, b.text.replace(/<br\s*\/?>/gi, '\n'), pickAll);
+}
+function newBubble(parent, nth, extra = {}){
+  if (editing) commit();
+  const p = get(parent); if (!p) return;
+  const b = bubble({ id: nextId++, draft: true, parent: p, ...extra });
+  p.folded = false; p.kids.splice(nth, 0, b);          // only here on screen; it goes into the file when it has text
+  sel = b.id; picked = null; editing = { id: b.id, fresh: true, draft: b, parent, index: nth, extra, before: '' };
+  index(); dressBranches(); openEditor(b, '');
+}
+const cleaned = t => t.replace(/\u00a0/g, ' ').replace(/<!--/g, '‹!--').trim().split('\n').map(s => s.trim()).join('<br>');
+function typed(b, s){                                   // options may be typed too: "Lactate {red}"
+  const o = readLine(bubble(), s);
+  b.text = o.text; for (const k of ['color', 'star', 'size', 'width', 'check']) if (o[k]) b[k] = o[k];
+  if (o.toNames.length) { const find = finder(all); b.to = [...b.to, ...o.toNames.map(n => find(n) || n)]; b.toNames = []; }
+  b.dirty = true;
+}
+function commit(){
+  const e = editing, s = cleaned(ed.innerText); if (!e) return;
+  editing = null; ed.hidden = true; sink.focus({ preventScroll: true });
+  const { id, parent, index: i, extra } = e;
+  if (e.fresh) {
+    const p = get(parent); if (p) p.kids = p.kids.filter(c => c.id !== id);
+    if (s) change(m => {
+      const p = get(parent) || m.root, b = bubble({ id, ...extra });
+      if (p.id === 1 && i < p.kids.length && !extra.loose) freezeSides();
+      typed(b, s); if (p.src && p.folded !== undefined) { const was = readLine(bubble(), p.raw); if (was.folded) p.dirty = true; }
+      p.folded = false; insert(p, i, b);
+    }); else { views.delete(id); sel = parent === 1 && extra.at ? 0 : parent; refresh(); }
+  } else if (s && s !== e.before) change(() => { const b = get(id); if (!b) return false; typed(b, s); });
+  else refresh();
+  buildTools(); hint();
+}
+function cancelEdit(){ ed.textContent = editing.fresh ? '' : editing.before; commit(); }
+const childOf = id => { const p = get(id); if (p) newBubble(id, p.kids.length); };
+function brotherOf(id){
+  const b = get(id); if (!b) return;
+  if (!b.parent) return childOf(id);
+  newBubble(b.parent.id, b.parent.kids.indexOf(b) + 1, b.free ? { loose: true, at: b.at && [b.at[0], b.at[1] + Math.round((b.v.h + 14) / 10) * 10] } : b.parent.id === 1 && !b.at ? { side: b.where } : {});
+}
+ed.addEventListener('input', () => { if (editing) refresh(); });
+ed.addEventListener('keydown', e => {
+  if (e.isComposing) return;
+  const id = editing && editing.id;
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(); }
+  else if (e.key === 'Tab') { e.preventDefault(); commit(); if (get(id)) childOf(id); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEdit(); }
+});
+ed.addEventListener('blur', () => setTimeout(() => { if (editing && document.hasFocus() && document.activeElement !== ed) commit(); }));      // but not when the whole window loses the focus
+
+// ================= 8. what you can do with a bubble =================
+function restyle(id, values, force){                    // colour, size, width, star, ...
+  const b = get(id); if (!b) return;
+  if (!force && Object.keys(values).every(k => b[k] === values[k])) return;
+  change(() => { const b = get(id); if (!b) return false; Object.assign(b, values); b.dirty = true; });
+}
+function resizeBy(id, f){ const b = get(id); if (b) { const size = clamp(Math.round(b.size * f * 10) / 10, .5, 6); restyle(id, { size, ...(b.width ? { width: Math.round(clamp(b.width * size / b.size, 40, 2000) / 10) * 10 } : {}) }); } }
+function toggleFold(id){ const b = get(id); if (b && b.kids.length) restyle(id, { folded: !b.folded }); }
+function remove(id){
+  const b = get(id); if (!b) return;
+  if (!b.parent) { toast('The middle bubble cannot be removed'); return; }
+  const row = b.parent.kids, i = row.indexOf(b), next = row[i + 1] || row[i - 1] || b.parent, n = b.under;
+  change(() => { const b = get(id); if (!b) return false; if (b.parent.id === 1) freezeSides(b); takeOut(b); });
+  select(b.free ? 0 : next.id);
+  toast(n ? `Removed with the ${n} under it — Ctrl+Z brings it back` : 'Removed — Ctrl+Z brings it back');
+}
+function moveInRow(id, step){
+  const b = get(id); if (!b || !b.parent) return;
+  const row = rowOf(b.parent, null, b.where), other = row[row.indexOf(b) + step]; if (!other || b.at) return;
+  const pid = b.parent.id, oid = other.id;
+  change(() => { const b = get(id), p = get(pid), o = get(oid); if (!b || !p || !o) return false; if (pid === 1) freezeSides(); takeOut(b); insert(p, p.kids.indexOf(o) + (step > 0 ? 1 : 0), b); });
+}
+function addLines(id, s){                               // pasted or dictated text: a bubble per line, indented lines one level deeper
+  const lines = lf(s).split('\n').filter(x => x.trim()); if (!lines.length) return;
+  const made = parse(lines.map(x => BULLET.test(x) ? x : x.replace(/^(\s*)#*\s*/, '$1- ')).join('\n')).root.kids, first = nextId;
+  const number = b => { b.id = nextId++; b.kids.forEach(number); }; made.forEach(number);
+  const copy = b => bubble({ ...b, kids: b.kids.map(copy), to: b.toNames, notes: [...b.notes], after: [], v: null });
+  change(m => { const p = get(id) || m.root; if (p.folded) { p.folded = false; p.dirty = true; } for (const b of made.map(copy)) insert(p, p.kids.length, b); });
+  select(first);
+}
+function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2200); }
+
+// ----- the small toolbar at the selected bubble -----
+const icon = d => `<svg width="15" height="15" viewBox="0 0 14 14" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+function buildTools(){
+  const b = get(sel), T = $('tools'); if (!b || editing) return;
+  const now = [b.id, b.color, b.star, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, look.dark].join(); if (T.now === now) return;
+  T.now = now; T.replaceChildren();
+  const add = (html, title, run, on, cls) => { const x = document.createElement('button'); x.innerHTML = html; x.title = title; x.setAttribute('aria-label', title); if (cls) x.className = cls; if (on !== undefined) x.setAttribute('aria-pressed', on); x.onclick = run; T.append(x); };
+  const line = () => T.append(document.createElement('i')), id = b.id;
+  add(icon('M7 2.5v9M2.5 7h9'), 'New bubble under this one (Tab)', () => childOf(id));
+  line();
+  for (const c of COLORS) add(`<span style="background:${look.tone[c].edge}"></span>`, c[0].toUpperCase() + c.slice(1), () => restyle(id, { color: c }), b.color === c, 'tone');
+  add('<span></span>', 'Automatic colour', () => restyle(id, { color: '' }), !b.color, 'tone auto');
+  line();
+  add('A−', 'Smaller', () => resizeBy(id, 1 / 1.25)); add('A+', 'Bigger', () => resizeBy(id, 1.25));
+  add(icon('M7 1.8l1.6 3.3 3.6.5-2.6 2.5.6 3.6L7 10l-3.2 1.7.6-3.6L1.8 5.6l3.6-.5z'), 'Make it stand out', () => restyle(id, { star: !b.star }), b.star);
+  line();
+  add(icon('M2.5 11.5l8-8M5 3h6v6'), 'Arrow to another bubble', () => { linking = { from: id }; stage.style.cursor = 'crosshair'; hint(); draw(); });
+  add(icon('M2 2.8h10v6.7H7L4 12V9.5H2z'), 'Comment for the AI (Ctrl+M)', () => openNote(id, -1));
+  if (b.kids.length && b.parent) add(icon(b.folded ? 'M7 4.2v5.6M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z' : 'M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z'), b.folded ? 'Show what is under it' : 'Hide what is under it', () => toggleFold(id));
+  if (b.at || b.shift) add(icon('M11.5 7A4.5 4.5 0 112.8 5M2.5 2v3.2h3.2'), b.free ? 'Park it below the map' : 'Let the app place it again', () => change(() => { const b = get(id); if (!b) return false; b.at = b.shift = null; b.dirty = true; }));
+  if (b.free) add(icon('M5.8 8.2l2.4-2.4M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5'), 'Connect it to the middle (or drag it onto a bubble)', () => change(() => { const b = get(id); if (!b) return false; if (b.parent.kids.slice(b.parent.kids.indexOf(b) + 1).some(c => !c.free)) freezeSides(); b.loose = false; b.at = b.shift = null; b.dirty = true; }));
+  else if (b.parent) add(icon('M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5M4 2v1.6M2 4h1.6M10 12v-1.6M12 10h-1.6'), 'Detach: make it a loose bubble', () => detach(id));
+  if (b.parent) add(icon('M2.5 4h9M5.5 4V2.3h3V4M3.7 4l.6 7.7h5.4l.6-7.7'), 'Remove (Delete)', () => remove(id));
+}
+
+// ----- comments for the AI -----
+let noteFor = null;
+function openNote(id, i){
+  const b = get(id); if (!b) return;
+  if (editing) commit();
+  sel = id; buildTools(); noteFor = { id, i };
+  $('ntext').value = i >= 0 ? b.notes[i] : ''; $('nremove').hidden = i < 0; $('note').hidden = false;
+  placeNote(); $('ntext').focus(); draw();
+}
+function placeNote(){
+  const b = get(noteFor.id); if (!b || !b.v.on) return closeNote();
+  const v = b.v, n = $('note'), w = n.offsetWidth, h = n.offsetHeight, x = cam.x + v.x * cam.k, y = cam.y + (v.y + v.ph) * cam.k + 14;
+  n.style.left = clamp(x, 8, Math.max(8, W - w - 8)) + 'px'; n.style.top = clamp(y, 8, Math.max(8, H - h - 8)) + 'px';
+}
+function closeNote(){ if ($('note').hidden) return; $('note').hidden = true; noteFor = null; sink.focus({ preventScroll: true }); draw(); }
+function saveNote(s){
+  if (!noteFor) return;
+  const { id, i } = noteFor, t = s.replace(/\s+/g, ' ').replace(/-->/g, '→').trim(); closeNote();
+  if (!t && i < 0) return;
+  change(() => { const b = get(id); if (!b) return false; if (i < 0) b.notes = [...b.notes, t]; else if (t) b.notes = b.notes.map((n, j) => j === i ? t : n); else b.notes = b.notes.filter((n, j) => j !== i); b.dirty = true; });
+}
+$('nsave').onclick = () => saveNote($('ntext').value);
+$('nremove').onclick = () => saveNote('');
+$('ntext').addEventListener('keydown', e => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveNote($('ntext').value); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeNote(); }
+});
+$('notes').onclick = () => {
+  const list = all.filter(b => b.notes.length); if (!list.length) return;
+  goTo(list[(list.findIndex(b => b.id === sel) + 1) % list.length]);
+};
+function goTo(b){                                       // select it and bring it into view, also from a folded branch
+  const folded = []; for (let p = b.parent; p; p = p.parent) if (p.folded) folded.push(p.id);
+  if (folded.length) change(() => { for (const id of folded) { const p = get(id); if (p) { p.folded = false; p.dirty = true; } } });
+  b = get(b.id); select(b.id); const k = Math.max(cam.k, 11 / b.v.fs); auto = false;
+  if (k > cam.k * 1.02) lookAt(midX(b), midY(b), k); else { reveal([b]); if (goal) startMove(); draw(); }
+}
+
+// ----- find -----
+let hits = [];
+window.openFind = () => { if (editing) commit(); $('find').hidden = false; $('fq').focus(); $('fq').select(); search(); };
+function closeFind(){ $('find').hidden = true; hits = []; sink.focus({ preventScroll: true }); draw(); }
+function search(){ const q = norm($('fq').value); hits = q ? all.filter(b => norm(b.text).includes(q) || b.notes.some(n => norm(n).includes(q))) : []; $('fn').textContent = !q ? '' : hits.length ? `${hits.length} found` : 'none'; draw(); }
+function stepFind(d){ if (!hits.length) return; const i = hits.findIndex(b => b.id === sel), n = (i < 0 ? (d > 0 ? 0 : hits.length - 1) : i + d + hits.length) % hits.length, q = document.activeElement === $('fq'); goTo(hits[n]); search(); $('fn').textContent = `${n + 1} of ${hits.length}`; if (q) $('fq').focus(); }
+$('fq').addEventListener('input', search);
+$('fq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); } });
+$('fnext').onclick = () => stepFind(1); $('fprev').onclick = () => stepFind(-1); $('fclose').onclick = closeFind;
+$('cut').onclick = () => { if (picked) { const { from, to } = picked; picked = null; connect(from, to); } };
+
+// ================= 9. the keyboard =================
+function stepTo(key){                                   // the nearest bubble in the direction of the arrow key
+  const s = get(sel) || map.root; if (!get(sel)) return select(1);
+  const [ux, uy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key]; let best = null, least = Infinity;
+  for (const b of shown) { if (b === s) continue; const dx = midX(b) - midX(s), dy = midY(b) - midY(s), along = dx * ux + dy * uy, across = Math.abs(dx * uy) + Math.abs(dy * ux); if (along < 6) continue; const cost = along + across * (ux ? 1.6 : 2.6); if (cost < least) { least = cost; best = b; } }
+  if (best) { select(best.id); reveal([best]); if (goal) startMove(); }
+}
+document.addEventListener('keydown', e => {
+  const mod = e.ctrlKey || e.metaKey, key = e.key, typing = e.target.closest && e.target.closest('#note, #find');
+  if (shell && mod && !e.altKey && shell.tabKey(e)) { e.preventDefault(); return; }
+  if (key === 'F11' && shell) { e.preventDefault(); $('full').click(); return; }
+  if (mod && !e.altKey) {
+    const c = key.toLowerCase();
+    const run = c === 'f' ? openFind : c === '0' ? () => fitAll() : c === '+' || c === '=' ? () => $('zin').click() : c === '-' ? () => $('zout').click()
+      : c === 'm' && !typing ? () => { const id = sel || 1; openNote(id, -1); } : editing || typing ? null
+      : c === 'z' ? () => e.shiftKey ? travel(redo, undo) : travel(undo, redo) : c === 'y' ? () => travel(redo, undo) : null;
+    if (run) { e.preventDefault(); run(); }
+    return;
+  }
+  if (editing || typing) return;
+  if (key === 'Escape') {
+    if (linking) { linking = null; stage.style.cursor = ''; hint(); draw(); } else if (!$('find').hidden) closeFind(); else if (sel || picked) select(0); else if (shell && shell.isFullscreen()) shell.toggleFullscreen();
+    return;
+  }
+  if (e.target !== sink && e.target !== document.body) return;                               // a button has the focus
+  if (picked && (key === 'Delete' || key === 'Backspace')) { e.preventDefault(); $('cut').click(); return; }
+  if (key.startsWith('Arrow')) { e.preventDefault(); if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown')) moveInRow(sel, key === 'ArrowUp' ? -1 : 1); else stepTo(key); return; }
+  if (key === 'Tab') { e.preventDefault(); childOf(sel || 1); return; }
+  if (!sel) return;
+  if (key === 'Enter') { e.preventDefault(); brotherOf(sel); }
+  else if (key === 'F2') { e.preventDefault(); startEdit(sel); }
+  else if (key === 'Delete' || key === 'Backspace') { e.preventDefault(); remove(sel); }
+  else if ((key.length === 1 && key !== ' ' && (!mod || e.getModifierState('AltGraph'))) || key === 'Dead') startEdit(sel, true);        // typing replaces the text, like in a spreadsheet
+});
+document.addEventListener('paste', e => {
+  if (editing || (e.target.closest && e.target.closest('#note, #find'))) return;
+  const t = e.clipboardData.getData('text/plain'); e.preventDefault(); if (t.trim()) addLines(sel || 1, t);
+});
+for (const type of ['copy', 'cut']) document.addEventListener(type, e => {
+  const b = get(sel); if (editing || !b || (e.target.closest && e.target.closest('#note, #find'))) return;
+  e.preventDefault(); const find = finder(all), cutAt = b.indent.length;
+  e.clipboardData.setData('text/plain', branch(b).map(c => compose({ ...c, side: '', at: null, shift: null, mark: c.mark[0] === '#' ? '- ' : c.mark }, t => nameOf(t, find)).slice(cutAt)).join('\n'));
+  if (type === 'cut') remove(sel); else toast('Copied');
+});
+sink.addEventListener('input', () => { const t = sink.value; sink.value = ''; if (t.trim() && !editing) addLines(sel || 1, t); });      // dictation that types without keys
+
+// ================= 10. the header, the app around it, and the start =================
+function hint(){
+  const b = get(sel);
+  $('hint').textContent = linking ? 'Click the bubble the arrow should point to (Esc: cancel)'
+    : editing ? 'Enter: done · Tab: done, and a bubble under it · Shift+Enter: new line · Esc: cancel'
+    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Ctrl+M: comment for the AI' : 'Tab: first bubble · double-click an empty spot: loose bubble')
+    : 'Click a bubble, or double-click it to write in it · double-click an empty spot for a loose bubble · scroll to zoom, drag to move';
+}
+function status(){
+  const n = all.filter(b => !b.draft).length - 1, c = all.reduce((s, b) => s + b.notes.length, 0), now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  $('name').textContent = meta.name; $('name').title = meta.path; document.title = meta.name + ' — MD Viewer';
+  $('info').textContent = `· ${n.toLocaleString()} bubble${n === 1 ? '' : 's'} · updated ${now}`;
+  $('notes').hidden = !c; $('notes').textContent = `✎ ${c} comment${c === 1 ? '' : 's'}`;
+  $('undo').disabled = !undo.length; $('redo').disabled = !redo.length;
+  hint();
+}
+document.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });          // buttons do not take the keyboard away from the map
+$('undo').onclick = () => travel(undo, redo);
+$('redo').onclick = () => travel(redo, undo);
+$('follow').setAttribute('aria-pressed', store.get('follow', false));
+$('follow').onclick = () => { const on = !store.get('follow', false); store.set('follow', on); $('follow').setAttribute('aria-pressed', on); };
+$('astext').onclick = async () => { await flushSave(); location.href = '?view=text'; };
+$('open').hidden = !shell; $('open').onclick = () => shell && shell.openFiles();
+$('full').onclick = () => { if (shell && shell.toggleFullscreen) shell.toggleFullscreen(); else if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); };
+
+const THEMES = { auto: '◐ Auto', light: '☀ Light', dark: '☾ Dark' }, systemDark = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme(){
+  const t = store.get('theme', 'auto'), root = document.documentElement, dark = t === 'dark' || (t === 'auto' && systemDark.matches), pv = window.pywebview || (shell && shell.pywebview);
+  if (t === 'auto') delete root.dataset.theme; else root.dataset.theme = t;
+  $('theme').textContent = THEMES[t]; dress(); mini.stale = true;
+  if (pv && pv.api && pv.api.set_dark) pv.api.set_dark(dark);
+  if (map) { buildTools(); draw(); }
+}
+$('theme').onclick = () => { store.set('theme', { auto: 'light', light: 'dark', dark: 'auto' }[store.get('theme', 'auto')]); applyTheme(); };
+systemDark.addEventListener('change', applyTheme);
+function applyFont(){ family = store.get('font', '') || 'system-ui,"Segoe UI",sans-serif'; widths.clear(); for (const v of views.values()) v.key = null; if (map) refresh({ still: true }); }
+
+// Hooks the tab shell calls.
+window.flushSave = async () => { if (editing) commit(); for (let i = 0; i < 200 && (pending.length || saving !== null); i++) await new Promise(r => setTimeout(r, 25)); };
+window.onTabShown = () => { const first = !W; resize(); if (map && first) showStart(); draw(); sink.focus({ preventScroll: true }); lookNow(); };
+window.onTabHidden = () => { if (editing) commit(); if (asking) asking.abort(); };
+window.onSetting = (k, v) => { SETTINGS[k] = v; if (k === 'theme') applyTheme(); if (k === 'font') applyFont(); if (k === 'follow') $('follow').setAttribute('aria-pressed', v); };
+addEventListener('dragover', e => e.preventDefault());                                       // dropping a file must never navigate the app away from itself
+addEventListener('dragenter', () => { if (shell) shell.showDropZone(); });
+addEventListener('drop', e => e.preventDefault());
+addEventListener('pagehide', () => {
+  if (editing) commit();
+  if (pending.length) navigator.sendBeacon('__save', new Blob([JSON.stringify({ text, base: version })], { type: 'application/json' }));
+  navigator.sendBeacon('__bye');
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { draw(); lookNow(); } });
+new ResizeObserver(() => { if (resize()) { if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
+
+applyTheme(); applyFont(); resize(); watch();
+sink.focus({ preventScroll: true });
+</script>
+</body>
+</html>

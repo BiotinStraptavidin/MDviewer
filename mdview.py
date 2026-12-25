@@ -25,8 +25,11 @@ from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from mindmap import is_map, only_one
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR_DIR = os.path.join(HERE, "vendor")
+MAP_PAGE = os.path.join(HERE, "mapview.html")  # the page for mind maps (something.map.md)
 VENDOR_CDN = {
     "markdown-it.min.js": "https://cdn.jsdelivr.net/npm/markdown-it@14/dist/markdown-it.min.js",
     "markdown-it-footnote.min.js": "https://cdn.jsdelivr.net/npm/markdown-it-footnote@4/dist/markdown-it-footnote.min.js",
@@ -324,6 +327,7 @@ body.review .sl{margin-left:-102px;grid-template-columns:82px 1fr}
   <button id="smaller" title="Smaller text">A−</button>
   <button id="bigger" title="Larger text">A+</button>
   <button id="follow" aria-pressed="false" title="Scroll to each new edit">Follow edits</button>
+  <button id="asmap" title="Show this file as a mind map" hidden>Map</button>
   <button id="review" aria-pressed="false" title="Show what changed since the last checkpoint (R)">Review</button>
   <button id="source" aria-pressed="false" title="Show raw Markdown (S)">Source</button>
   <button id="edit" aria-pressed="false" title="Edit the file (E, or double-click any text)">Edit</button>
@@ -470,6 +474,7 @@ function render(data, quiet){
   $('name').textContent = data.name;
   $('name').title = data.path;
   document.title = data.name + ' — MD Viewer';
+  $('asmap').hidden = !/\.map\.md$/i.test(data.name);
   if (shell) shell.tabInfo(TAB, { name: data.name, path: data.path, changed: flash });
   if (data.missing) {
     doc.innerHTML = '<p class="missing">File not found. Waiting for it to appear…</p>';
@@ -1861,6 +1866,8 @@ $('full').onclick = toggleFullscreen;
 $('open').onclick = openFile;
 if (shell) $('open').hidden = false;
 
+$('asmap').onclick = async () => { await flushSave(); location.href = location.pathname; };
+
 // Hooks the tab shell calls.
 window.flushSave = async () => { if (cm && dirty && !conflict) await saveNow(); };
 window.onTabShown = () => { if (cm) cm.refresh(); relayout(); };
@@ -1969,37 +1976,62 @@ def make_handler(state, activity, extra=None):
             return "missing"
         return f"{st.st_mtime_ns}-{st.st_size}"
 
+    def wait_for_change(path, seen, seconds):
+        end, version = time.monotonic() + seconds, current_version(path)
+        while time.monotonic() < end:
+            if version != seen:
+                time.sleep(0.015)  # some programs empty a file before they fill it: wait until it holds still
+                now = current_version(path)
+                if now == version and (not now.endswith("-0") or time.monotonic() > end - 1):
+                    return now
+                version = now
+                continue
+            time.sleep(0.03)
+            version = current_version(path)
+        return version
+
+    def patiently(path, mode, data=None):
+        """Read or write the whole file. Another program may hold it for a moment (saving, syncing, scanning)."""
+        for left in range(30, -1, -1):
+            try:
+                with open(path, mode) as f:
+                    return f.read() if data is None else f.write(data)
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.01)
+
     def read_text(path):
-        with open(path, "rb") as f:
-            return f.read().decode("utf-8-sig", errors="replace")
+        return patiently(path, "rb").decode("utf-8-sig", errors="replace")
 
     def write_text(path, text):
         # Keep the file's existing line endings and BOM.
         crlf = bom = False
         try:
-            with open(path, "rb") as f:
-                old = f.read()
+            old = patiently(path, "rb")
             crlf, bom = b"\r\n" in old, old.startswith(codecs.BOM_UTF8)
         except OSError:
             pass
         text = text.replace("\r\n", "\n")
         if crlf:
             text = text.replace("\n", "\r\n")
-        with open(path, "wb") as f:
-            f.write((codecs.BOM_UTF8 if bom else b"") + text.encode("utf-8"))
+        patiently(path, "wb", (codecs.BOM_UTF8 if bom else b"") + text.encode("utf-8"))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def send(self, code, body=b"", ctype="text/plain; charset=utf-8"):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if body:
-                self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+            except ConnectionError:  # the page stopped waiting (its tab was closed or hidden)
+                self.close_connection = True
 
         def send_json(self, obj, code=200):
             self.send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
@@ -2032,8 +2064,11 @@ def make_handler(state, activity, extra=None):
             name = os.path.basename(md_path)
 
             if rest == "":
-                settings = json.dumps(load_settings()).replace("<", "\\u003c")
-                return self.send(200, HTML.replace("__SETTINGS__", settings).encode("utf-8"), "text/html; charset=utf-8")
+                settings, page = json.dumps(load_settings()).replace("<", "\\u003c"), HTML
+                if is_map(md_path) and parse_qs(url.query).get("view") != ["text"]:
+                    with open(MAP_PAGE, encoding="utf-8") as f:
+                        page = f.read()
+                return self.send(200, page.replace("__SETTINGS__", settings).encode("utf-8"), "text/html; charset=utf-8")
 
             if rest == "__base":  # the text as it was at the last review checkpoint
                 try:
@@ -2046,8 +2081,11 @@ def make_handler(state, activity, extra=None):
 
             if rest == "__md":
                 activity["poll"] = time.monotonic()
-                seen = parse_qs(url.query).get("v", [""])[0]
+                query = parse_qs(url.query)
+                seen = query.get("v", [""])[0]
                 version = current_version(md_path)
+                if "wait" in query:  # the map asks once and gets its answer the moment the file changes
+                    version = wait_for_change(md_path, seen, min(25, int(query["wait"][0])))
                 if version == seen:
                     return self.send(204)
                 if version == "missing":
@@ -2080,7 +2118,7 @@ def make_handler(state, activity, extra=None):
                     text, base = req["text"], req["base"]
                 except (ValueError, KeyError, TypeError):
                     return self.send_json({"error": "bad request"}, 400)
-                with save_lock:
+                with save_lock, only_one(md_path):
                     current = current_version(md_path)
                     if current != base:  # changed on disk since the editor last saw it
                         body = {"v": current, "missing": current == "missing", "text": "" if current == "missing" else read_text(md_path)}

@@ -27,6 +27,7 @@ if sys.stderr is None:  # started via pyw / double-click: keep errors in a log
 import webview  # noqa: E402
 
 import mdview  # noqa: E402
+import mindmap  # noqa: E402
 
 FILE_TYPES = ("Markdown files (*.md;*.markdown;*.txt)", "All files (*.*)")
 
@@ -75,7 +76,8 @@ body.max .rs, body.full .rs, body.nochrome .rs, body.nochrome #winbtns, body.noc
 .tab .x{border:0;background:none;color:inherit;width:22px;height:22px;border-radius:5px;font-size:16px;line-height:1;cursor:pointer;opacity:.55;flex:none}
 .tab .x:hover{background:var(--faint);opacity:1}
 #add{border:0;background:none;color:var(--muted);font-size:19px;width:30px;height:28px;border-radius:6px;cursor:pointer;margin:0 0 2px 2px;flex:none}
-#add:hover{background:var(--faint);color:var(--fg)}
+#newmap{border:0;background:none;color:var(--muted);width:30px;height:28px;border-radius:6px;cursor:pointer;margin:0 0 2px;padding:0;flex:none;display:flex;align-items:center;justify-content:center}
+#add:hover,#newmap:hover{background:var(--faint);color:var(--fg)}
 #frames{flex:1;position:relative;min-height:0}
 #frames iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:none;background:var(--bg)}
 #frames iframe.on{display:block}
@@ -88,7 +90,7 @@ body.max .rs, body.full .rs, body.nochrome .rs, body.nochrome #winbtns, body.noc
 </head>
 <body>
 <div id="bar">
-  <div id="tabs"><button id="add" title="Open files (Ctrl+O)">+</button></div>
+  <div id="tabs"><button id="add" title="Open files (Ctrl+O)">+</button><button id="newmap" title="New mind map (Ctrl+N)" aria-label="New mind map"><svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 8h2.5M5.6 7l3.1-3M5.6 9l3.1 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><rect x="1.2" y="6" width="4.8" height="4" rx="2" fill="currentColor"/><g fill="none" stroke="currentColor" stroke-width="1.2"><rect x="9" y="1.8" width="5.6" height="3.4" rx="1.7"/><rect x="9" y="6.3" width="5.6" height="3.4" rx="1.7"/><rect x="9" y="10.8" width="5.6" height="3.4" rx="1.7"/></g></svg></button></div>
   <div id="grip"></div>
   <div id="winbtns">
     <button id="wmin" title="Minimize" aria-label="Minimize">&#xE921;</button><button id="wmax" title="Maximize" aria-label="Maximize">&#xE922;</button><button id="wclose" title="Close" aria-label="Close">&#xE8BB;</button>
@@ -96,7 +98,7 @@ body.max .rs, body.full .rs, body.nochrome .rs, body.nochrome #winbtns, body.noc
 </div>
 <div class="rs" id="rs-t"></div><div class="rs" id="rs-tl"></div><div class="rs" id="rs-tr"></div>
 <div id="frames">
-  <div id="empty"><span>No file open</span><button id="emptyOpen">Open a Markdown file…</button><span>or drop one here</span></div>
+  <div id="empty"><span>No file open</span><button id="emptyOpen">Open a Markdown file…</button><button id="emptyMap">New mind map…</button><span>or drop one here</span></div>
 </div>
 <div id="drop">Drop to open in a new tab</div>
 <script>
@@ -159,6 +161,7 @@ function addTab(id, name, path){
 }
 function activate(id){
   if (!tabs.has(id)) return;
+  if (active && active !== id && tabs.has(active)) try { const w = tabs.get(active).frame.contentWindow; if (w.onTabHidden) w.onTabHidden(); } catch {}
   active = id;
   for (const [tid, t] of tabs) { const on = tid === id; t.btn.classList.toggle('active', on); t.frame.classList.toggle('on', on); }
   const t = tabs.get(id);
@@ -188,9 +191,16 @@ window.openFiles = async () => {
     poll();
   }
 };
+window.openPath = async path => { await fetch('/__open', { method: 'POST', body: JSON.stringify({ paths: [path] }) }); poll(); };
+window.newMap = async () => {
+  if (!window.pywebview) return;
+  const path = await pywebview.api.new_map();
+  if (path) openPath(path);
+};
 window.tabKey = e => {   // Ctrl+<key>; returns true when handled
   const k = e.key.toLowerCase(), ids = [...tabs.keys()], i = ids.indexOf(active);
   if (k === 'o' || k === 't') { openFiles(); return true; }
+  if (k === 'n') { newMap(); return true; }
   if (k === 'f') { const t = tabs.get(active); try { if (t) t.frame.contentWindow.openFind(); } catch {} return true; }
   if (k === 'w' || k === 'f4') { if (active) closeTab(active); return true; }
   if (k === 'tab' || k === 'pagedown' || k === 'pageup') {
@@ -232,6 +242,7 @@ addEventListener('keydown', e => {
 });
 $('add').onclick = openFiles;
 $('emptyOpen').onclick = openFiles;
+$('newmap').onclick = $('emptyMap').onclick = () => newMap();
 
 // ---------- drag and drop: the overlay catches the drop so the app can open it ----------
 const drop = $('drop');
@@ -532,6 +543,20 @@ class Api:
         if paths:
             self._last_dir = os.path.dirname(paths[0])
         return paths
+
+    def new_map(self):
+        """Ask where a new mind map should go, make it, and return its path."""
+        result = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, directory=self._last_dir or "", save_filename="Mind map.map.md", file_types=("Mind map (*.map.md)",)
+        )
+        path = result if isinstance(result, str) else (list(result or []) or [None])[0]
+        if not path:
+            return None
+        path = mindmap.map_path(path)
+        self._last_dir = os.path.dirname(path)
+        if not os.path.exists(path):  # an existing map is opened, never overwritten
+            mindmap.new_map(path)
+        return path
 
     def toggle_fullscreen(self):
         hwnd = chrome["hwnd"] or our_window()
