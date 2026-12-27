@@ -11,11 +11,13 @@ parent; "# Title" is the bubble in the middle. Options go in one {...} block at 
 The map view (mapview.html) reads and writes the same format; keep the two in step.
 Run "py mindmap.py help" for the commands.
 """
+import bisect
 import os
 import re
 import sys
 import time
 import zlib
+from collections import Counter
 
 SUFFIX = ".map.md"
 COLORS = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey")
@@ -35,8 +37,10 @@ HELP = """Change a mind map without reading or rewriting it. One command per lin
   add T cells: Low counts | Less IFN-gamma   the same on one line
   add                                        with indented lines: new main branches
   add loose: Idea one | Idea two             loose bubbles, not connected to anything yet; the app parks them below the map
+  layout columns                             main branches side by side, everything under them from top to bottom, the title as a
+                                             heading; the app places all of it (layout columns 300: that wide; layout map: back)
   move Monocytes > Innate immunity           hang a bubble (and all under it) under another one
-  move Monocytes before Neutrophils          or: after, up, down, left, right (side of the middle)
+  move Monocytes before Neutrophils          or: after, up, down, left, right (side of the middle; in columns one place along)
   loose Low counts                           detach it (connect it again with: move Low counts > T cells)
   rename Low counts > Lymphopenia
   del Low counts
@@ -54,12 +58,14 @@ HELP = """Change a mind map without reading or rewriting it. One command per lin
 
   py mindmap.py [file] show [bubble] [depth]   print the map or one branch; without commands: an overview
   py mindmap.py [file] find lactate            where a word is used
+  py mindmap.py [file] check                   size of the map on screen, what overlaps, what is placed by hand
+  py mindmap.py [file] snapshot [out.png]      a picture of the whole map as the user sees it
   py mindmap.py new "Title" [file.map.md]      make a new map
   py mindmap.py open [file.map.md]             show it in MD Viewer
 
-Several bubbles at once: color Lactate | Glutamine green. A name may be shortened when it stays clear;
-when two bubbles have the same name, write Parent > Name. Options work in new lines too:
-{green star size=1.5 width=300 folded loose to="Other bubble"}."""
+Several bubbles at once: Lactate | Glutamine, all, loose, level 2 (1: the main branches), X/* (right under X), X/** (everything
+under X). A name may be shortened when it stays clear; when two bubbles have the same name, write Parent > Name; "title" is the
+one in the middle. Options work in new lines too: {green star size=1.5 width=300 folded loose to="Other bubble"}."""
 
 
 # ---------- the file format ----------
@@ -69,6 +75,7 @@ class Bubble:
         self.kids, self.parent = [], None
         self.color, self.star, self.size, self.width = "", False, 1, 0
         self.at, self.shift, self.side, self.folded, self.loose = None, None, "", False, False
+        self.columns = 0  # on the title: the columns layout; 1 is the usual width, 300 is 300 wide
         self.to, self.to_names, self.check, self.notes, self.extra = [], [], None, [], ""
         self.head = 0  # a Markdown heading (##) used as a bubble
         self.raw, self.src, self.after, self.dirty = "", None, [], False
@@ -128,6 +135,8 @@ def read_options(body):
                 out["size"] = number(min(6, max(0.3, float(value))))
             elif key == "width":
                 out["width"] = int(min(2000, max(40, float(value))))
+            elif key == "columns":
+                out["columns"] = int(min(900, max(120, float(value)))) if value else 1
             elif key in ("at", "shift"):
                 x, y = value.split(",")
                 out[key] = (number(x), number(y))
@@ -279,7 +288,9 @@ def name_of(b, find):
 
 
 def compose(b, name):
-    o = [b.color] if b.color else []
+    o = [f"columns={b.columns}" if b.columns > 1 else "columns"] if b.columns else []
+    if b.color:
+        o.append(b.color)
     if b.star:
         o.append("star")
     if b.size != 1:
@@ -368,7 +379,7 @@ AUTO = ("blue", "green", "orange", "purple", "teal", "pink", "yellow", "red")  #
 
 def freeze_sides(m, leaving=None):
     """Write down the side and colour of every main branch, so moving one does not change the others.
-    The same rules as in the map view: the emptiest side, the least used colour."""
+    The same rules as in the map view: the emptiest side, the least used colour. Columns have no sides."""
     used = {c: sum(k.color == c for k in m.root.kids if not k.loose) for c in AUTO}
     for k in m.root.kids:
         if not k.color and not k.loose and k is not leaving:
@@ -376,7 +387,7 @@ def freeze_sides(m, leaving=None):
             used[k.color] += 1
     mains = [k for k in m.root.kids if not k.at and not k.loose]
     left, right = (sum(k.side == s for k in mains) for s in ("left", "right"))
-    for k in mains:
+    for k in [] if m.root.columns else mains:
         if not k.side:
             k.side = "right" if right <= left else "left"
             k.dirty = True
@@ -457,13 +468,51 @@ def split_name(m, rest, sep):
     raise problem
 
 
+def group(m, name):
+    """Bubbles named by where they are: all, loose, level 2, X/* (right under X), X/** (everything under X). None: not a group."""
+    name, everyone = name.strip(), [b for b in m.all() if b.parent]
+    if finder(m)(name):
+        return None
+    if name.lower() == "all":
+        return everyone
+    if name.lower() == "loose":
+        return [b for b in everyone if b.loose and b.parent is m.root]
+    level = re.fullmatch(r"level (\d+)", name, re.I)
+    if level:
+        return [b for b in everyone if len(chain(b)) == int(level[1]) and not (b.loose and b.parent is m.root)]
+    under = re.fullmatch(r"(.+?)\s*/\s*(\*\*?)", name)
+    if under:
+        top = look_up(m, under[1])
+        return list(top.kids) if under[2] == "*" else list(top.branch())[1:]
+    return None
+
+
 def many(m, names):
+    found = group(m, names)
+    if found is not None:
+        if not found:
+            raise Oops(f'there is nothing in "{names.strip()}"')
+        return found
     try:
         return [look_up(m, names)]
     except Oops:
         if "|" not in names:
             raise
-    return [look_up(m, n) for n in names.split("|") if n.strip()]
+    out = []
+    for n in names.split("|"):
+        out += [b for b in (many(m, n) if n.strip() else []) if not any(b is x for x in out)]
+    return out
+
+
+def tops(bubbles):
+    """Without the ones that are under another one in the list: they come along by themselves."""
+    chosen = {id(b) for b in bubbles}
+    return [b for b in bubbles if not any(id(p) in chosen for p in chain(b)[:-1])]
+
+
+def names(bubbles):
+    """The names for an answer; a long list is cut short."""
+    return " | ".join(plain(b.text) for b in bubbles[:6]) + (f" and {len(bubbles) - 6} more" if len(bubbles) > 6 else "")
 
 
 # ---------- commands ----------
@@ -487,7 +536,7 @@ def set_all(bubbles, **values):
         for key, value in values.items():
             setattr(b, key, value)
         b.dirty = True
-    return ", ".join(plain(b.text) for b in bubbles)
+    return names(bubbles)
 
 
 def run_command(m, line, block):
@@ -514,6 +563,8 @@ def run_command(m, line, block):
                 continue
             return add(m, parent, outline([t.strip() for t in ": ".join(parts[i:]).split("|")]))
         raise Oops("nothing to add: indent the new bubbles on the lines below, or write add Parent: one | two")
+    if verb == "layout":
+        return layout(m, rest.lower())
     if verb == "move":
         for word in ("before", "after"):
             if f" {word} " in rest and " > " not in rest.split(f" {word} ")[0]:
@@ -527,7 +578,7 @@ def run_command(m, line, block):
         if " > " not in rest and len(tail) == 2 and tail[1].lower() in ("up", "down", "left", "right"):
             return move_step(m, many(m, tail[0]), tail[1].lower())
         movers, target = split_name(m, rest, " > ")
-        parent = look_up(m, target)
+        parent, movers = look_up(m, target), tops(movers)
         for b in movers:
             check_move(b, parent)
             if b.parent is m.root and not b.loose:
@@ -538,9 +589,9 @@ def run_command(m, line, block):
             insert(parent, len(parent.kids), b)
         if parent.folded:
             parent.folded, parent.dirty = False, True
-        return f"{', '.join(plain(b.text) for b in movers)} -> under {plain(parent.text)}"
+        return f"{names(movers)} -> under {plain(parent.text)}"
     if verb == "loose":
-        chosen = many(m, rest)
+        chosen = tops(many(m, rest))
         for b in chosen:
             check_move(b, Bubble())
             if b.parent is m.root and not b.loose:
@@ -548,7 +599,7 @@ def run_command(m, line, block):
             take_out(b)
             b.at, b.shift, b.side, b.loose = None, None, "", True
             insert(m.root, len(m.root.kids), b)
-        return ", ".join(plain(b.text) for b in chosen) + ": loose, parked below the map"
+        return names(chosen) + ": loose, parked below the " + ("columns" if m.root.columns else "map")
     if verb == "rename":
         (b, *_), text = split_name(m, rest, " > ")
         old, fresh = plain(b.text), read_line(Bubble(), text)
@@ -558,7 +609,7 @@ def run_command(m, line, block):
                 setattr(b, key, getattr(fresh, key))
         return f'"{old}" is now "{plain(b.text)}"'
     if verb in ("del", "delete", "remove"):
-        gone = many(m, rest)
+        gone = tops(many(m, rest))
         for b in gone:
             if b is m.root:
                 raise Oops("the middle bubble cannot be removed")
@@ -566,16 +617,19 @@ def run_command(m, line, block):
                 freeze_sides(m, b)
             if any(b is k for k in b.parent.kids):
                 take_out(b)
-        return "removed " + ", ".join(plain(b.text) + (f" (+{b.count()} under it)" if b.kids else "") for b in gone)
+        under = sum(b.count() for b in gone)
+        return "removed " + names(gone) + (f" (+{under} under {'it' if len(gone) == 1 else 'them'})" if under else "")
     if verb in ("size", "width", "color", "colour", "at", "nudge"):
-        names, _, value = rest.rpartition(" ")
-        if not names:
+        who, _, value = rest.rpartition(" ")
+        if not who:
             raise Oops(f"write it as: {verb} name value")
-        return restyle(verb, many(m, names), value.lower())
+        return restyle(verb, many(m, rest[:-len(value)].strip()), value.lower(), m.root.columns)
     if verb in ("star", "unstar"):
         return ("starred " if verb == "star" else "no star: ") + set_all(many(m, rest), star=verb == "star")
     if verb in ("fold", "unfold"):
-        chosen = [b for b in m.all() if b.kids and b is not m.root] if rest.lower() == "all" else many(m, rest)
+        chosen = [b for b in many(m, rest) if b.kids and b.parent]
+        if not chosen:
+            raise Oops(f'nothing is under "{rest}"')
         set_all(chosen, folded=verb == "fold")
         return f"{verb}ed {rest}"
     if verb in ("link", "unlink"):
@@ -584,7 +638,7 @@ def run_command(m, line, block):
         for b in sources:
             b.to = [t for t in b.to if t is not other] + ([other] if verb == "link" else [])
             b.to_names, b.dirty = [], True
-        return f"{', '.join(plain(b.text) for b in sources)} {'->' if verb == 'link' else 'no longer ->'} {plain(other.text)}"
+        return f"{names(sources)} {'->' if verb == 'link' else 'no longer ->'} {plain(other.text)}"
     if verb == "done":
         chosen = [b for b in m.all() if b.notes] if rest.lower() in ("", "all") else many(m, rest)
         n = sum(len(b.notes) for b in chosen)
@@ -593,7 +647,35 @@ def run_command(m, line, block):
     raise Oops(f'unknown command "{verb}" (py mindmap.py help lists them)')
 
 
-def restyle(verb, bubbles, value):
+def layout(m, how):
+    """Which way the app places the bubbles. It does so afresh: places made by hand (at, nudge) are let go.
+    The same as the Columns button in the map view."""
+    way = re.fullmatch(r"(columns?|map)(?:\s+(\d+)|\s+(auto|normal))?", how.strip())
+    if not way:
+        raise Oops("write it as: layout columns, layout columns 300 (wide), or layout map")
+    r, on = m.root, way[1] != "map"
+    turn, let_go = on != bool(r.columns), []
+    for b in m.all():
+        if (b.at or b.shift) and (turn or not (b.loose and b.parent is r)):  # loose bubbles keep their place unless the layout changes
+            let_go.append(b)
+            b.at, b.shift, b.dirty = None, None, True
+    joined = [b for b in r.kids if b.loose] if on and all(b.loose for b in r.kids) else []
+    set_all(joined, loose=False)  # only loose bubbles: they are the columns
+    if on:
+        wide = int(way[2]) if way[2] else 1 if way[3] or turn else r.columns
+        r.columns = 1 if wide == 1 else min(900, max(120, wide))
+        if way[2] or way[3]:  # a width for all of them: also for a column that had its own
+            set_all([b for b in r.kids if b.width and not b.loose], width=0)
+    else:
+        r.columns = 0
+    r.dirty = True
+    mains = sum(not b.loose for b in r.kids)
+    return (f"columns: {mains} main branches side by side, everything under them from top to bottom" if on else "map: branches around the middle") + (
+        f"; {len(joined)} loose bubbles are now columns" if joined else "") + (
+        f"; let go of {len(let_go)} place{'s' if len(let_go) > 1 else ''} made by hand (undo brings them back)" if let_go else "")
+
+
+def restyle(verb, bubbles, value, columns=False):
     if verb in ("color", "colour"):
         value = "grey" if value == "gray" else "" if value in ("auto", "none") else value
         if value and value not in COLORS:
@@ -604,9 +686,12 @@ def restyle(verb, bubbles, value):
         for b in bubbles:
             size = 1 if value in ("normal", "auto", "1") else b.size * steps[value] if value in steps else as_number(value)
             set_all([b], size=number(round(min(6, max(0.3, size)), 1)))
-        return ", ".join(f"{plain(b.text)}: size {b.size}" for b in bubbles)
+        sizes = sorted({b.size for b in bubbles})
+        return names(bubbles) + f": size {sizes[0]}" + (f" to {sizes[-1]}" if len(sizes) > 1 else "")
     if verb == "width":
         width = 0 if value in ("auto", "normal", "0") else int(min(2000, max(40, as_number(value))))
+        if columns and width and not all(b.parent and len(chain(b)) == 1 for b in bubbles):
+            raise Oops("a column has one width: write width <main branch> 300, or layout columns 300 for all of them")
         return set_all(bubbles, width=width) + f": width {width or 'automatic'}"
     if value in ("auto", "0,0"):
         return set_all(bubbles, at=None, shift=None) + ": placed by the app"
@@ -618,7 +703,7 @@ def restyle(verb, bubbles, value):
         place = (number(old[0] + pair[0]), number(old[1] + pair[1]))
         pinned = verb == "at" or bool(b.at)
         set_all([b], at=place if pinned else None, shift=None if pinned else place)
-    return ", ".join(plain(b.text) for b in bubbles) + f": {'pinned at' if verb == 'at' else 'moved by'} {value}"
+    return names(bubbles) + f": {'pinned at' if verb == 'at' else 'moved by'} {value}"
 
 
 def as_number(value):
@@ -638,6 +723,7 @@ def check_move(b, target):
 def move_next_to(m, movers, other, word):
     if other is m.root:
         raise Oops("nothing can be next to the middle bubble")
+    movers = tops(movers)
     for b in reversed(movers) if word == "after" else movers:
         check_move(b, other)
         among_mains, was_main = other.parent is m.root and not other.loose, b.parent is m.root and not b.loose
@@ -647,27 +733,31 @@ def move_next_to(m, movers, other, word):
         b.at = b.shift = None
         b.side, b.loose = other.side if among_mains else "", other.parent is m.root and other.loose
         insert(other.parent, other.parent.kids.index(other) + (word == "after"), b)
-    return f"{', '.join(plain(b.text) for b in movers)} -> {word} {plain(other.text)}"
+    return f"{names(movers)} -> {word} {plain(other.text)}"
 
 
 def move_step(m, movers, way):
-    for b in movers:
+    for b in reversed(movers) if way in ("down", "right") else movers:
         if b.parent is None:
             raise Oops("the middle bubble cannot be moved")
+        row_of_mains = bool(m.root.columns) and b.parent is m.root and not b.loose
+        if way in ("left", "right") and m.root.columns and not row_of_mains:
+            raise Oops("in columns, left and right are for main branches; put it in another column with: move X > Y, or move X after Y")
         if way in ("left", "right") and (b.parent is not m.root or b.loose):
             raise Oops("left and right are for main branches; " + ("connect it first with move, or place it with at" if b.loose else "use nudge for other bubbles"))
         if b.parent is m.root and not b.loose:
             freeze_sides(m)
-        if way in ("left", "right"):
+        if way in ("left", "right") and not row_of_mains:
             set_all([b], side=way, at=None, shift=None)
             continue
-        row = [k for k in b.parent.kids if not k.at and k.side == b.side and k.loose == b.loose]
-        i = next((n for n, k in enumerate(row) if k is b), 0) + (1 if way == "down" else -1)
+        later = way in ("down", "right")
+        row = [k for k in b.parent.kids if not k.at and (k.side == b.side or row_of_mains) and k.loose == b.loose]
+        i = next((n for n, k in enumerate(row) if k is b), 0) + (1 if later else -1)
         if 0 <= i < len(row):
             other, parent = row[i], b.parent
             take_out(b)
-            insert(parent, parent.kids.index(other) + (way == "down"), b)
-    return f"{', '.join(plain(b.text) for b in movers)} moved {way}"
+            insert(parent, parent.kids.index(other) + later, b)
+    return f"{names(movers)} moved {way}"
 
 
 # ---------- what to tell the AI ----------
@@ -691,7 +781,7 @@ def show(m, b=None, depth=99, limit=150):
 
 
 def describe(b):
-    style = [b.color] * bool(b.color) + ["star"] * b.star + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
+    style = ["columns"] * bool(b.columns) + [b.color] * bool(b.color) + ["star"] * b.star + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
     arrows = [f'to="{t if isinstance(t, str) else plain(t.text)}"' for t in b.to]
     notes = "".join(f"  [comment: {n}]" for n in b.notes)
     return plain(b.text) + (" {" + " ".join(style + arrows) + "}" if style or arrows else "") + notes
@@ -702,53 +792,127 @@ def comments(m):
     return ["Comments from the user:"] + ["  " + f for f in found] if found else []
 
 
+def pair_up(old, new):
+    """Which bubble of the new version is which in the old one: the same words in the same place, then reworded, then moved
+    elsewhere. The same rules as in the map view. Returns {id(new bubble): old bubble}."""
+    was, used, counts = {id(new.root): old.root}, {id(old.root)}, []
+
+    def extra(b, mine, other):  # words that are in both versions as often did not change: that bubble is somewhere else
+        if not counts:
+            counts.extend(Counter(norm(b.text) for b in m.all()) for m in (old, new))
+        return counts[mine][norm(b.text)] > counts[other][norm(b.text)]
+
+    def take(o, n):
+        was[id(n)] = o
+        used.add(id(o))
+
+    def match(o, n):
+        left, rest = {}, []
+        for c in o.kids:
+            if id(c) not in used:
+                left.setdefault(norm(c.text), []).append(c)
+        for c in n.kids:
+            if id(c) in was:
+                continue
+            same = left.get(norm(c.text))
+            take(same.pop(0), c) if same else rest.append(c)
+        over = [c for same in left.values() for c in same]
+        if rest and over:
+            over, rest = [c for c in over if extra(c, 0, 1)], [c for c in rest if extra(c, 1, 0)]
+        if len(rest) * len(over) < 20000:
+            for c in rest:
+                best = max((x for x in over if id(x) not in used), key=lambda x: alike(x.text, c.text), default=None)
+                only = len(rest) == len(over) == 1 and place(best) == place(c)
+                if best and (alike(best.text, c.text) > 0.45 or only):
+                    take(best, c)
+        for c in n.kids:
+            if id(c) in was:
+                match(was[id(c)], c)
+
+    match(old.root, new.root)
+    lost = {}
+    for o in old.all():
+        if id(o) not in used:
+            lost.setdefault(norm(o.text), []).append(o)
+    for n in new.all():
+        o = next((x for x in lost.get(norm(n.text), []) if id(x) not in used), None) if id(n) not in was else None
+        if o:
+            take(o, n)
+            match(o, n)
+    return was
+
+
+def place(b):
+    return next(i for i, k in enumerate(b.parent.kids) if k is b)
+
+
+def out_of_order(places):
+    """Which items moved, as few as possible, when these are the places the items of a row used to have."""
+    ends, last, before = [], [], []  # the longest run that is still in order; the rest moved
+    for i, p in enumerate(places):
+        n = bisect.bisect_left(ends, p)
+        before.append(last[n - 1] if n else -1)
+        ends[n:n + 1], last[n:n + 1] = [p], [i]
+    stay, i = set(), last[-1] if last else -1
+    while i >= 0:
+        stay.add(i)
+        i = before[i]
+    return [i for i in range(len(places)) if i not in stay]
+
+
 def news(old, new):
     """What changed between two versions, in a few short lines."""
-    before, after = [b for b in old.all() if b.parent], [b for b in new.all() if b.parent]
-    pairs, lines = {}, []
-    free = {}
-    for b in before:
-        free.setdefault(norm(b.text), []).append(b)
-    for b in after:  # same words under the same parent first, then the same words anywhere
-        for x in free.get(norm(b.text), []):
-            if norm(x.parent.text) == norm(b.parent.text):
-                pairs[id(b)] = x
-                free[norm(b.text)].remove(x)
-                break
-    for b in after:
-        rest = free.get(norm(b.text))
-        if id(b) not in pairs and rest:
-            pairs[id(b)] = rest.pop(0)
-            lines.append(f'moved "{plain(b.text)}" to {plain(b.parent.text)}')
-    gone, fresh = [x for rest in free.values() for x in rest], [b for b in after if id(b) not in pairs]
-    place = lambda b: next(i for i, k in enumerate(b.parent.kids) if k is b)
-    if len(gone) * len(fresh) <= 20000:
-        for b in list(fresh):  # reworded: alike, or the only one that changed under the same parent
-            kin = [x for x in gone if norm(x.parent.text) == norm(b.parent.text)]
-            best = max(kin, key=lambda x: alike(x.text, b.text), default=None)
-            alone = len(kin) == 1 and sum(f.parent is b.parent for f in fresh) == 1 and place(kin[0]) == place(b)
-            if best and (alike(best.text, b.text) >= 0.45 or alone):
-                lines.append(f'renamed "{plain(best.text)}" to "{plain(b.text)}"')
-                gone.remove(best)
-                fresh.remove(b)
-                pairs[id(b)] = best
-    new_ids = {id(b) for b in fresh}
-    for b in fresh:
-        if id(b.parent) not in new_ids:
-            inside = b.count()
-            lines.append(f'added "{plain(b.text)}" ' + ("as a loose bubble" if b.loose and b.parent is new.root else f"under {plain(b.parent.text)}") + (f" (+{inside} under it)" if inside else ""))
-    old_ids = {id(x) for x in gone}
-    lines += [f'removed "{plain(x.text)}"' for x in gone if id(x.parent) not in old_ids]
-    for b in after:
-        if id(b) in pairs and b.loose != pairs[id(b)].loose and b.parent is new.root:
-            lines.append(f'made "{plain(b.text)}" ' + ("a loose bubble" if b.loose else "a main branch"))
-    styled = [plain(b.text) for b in after if id(b) in pairs and any(
-        getattr(b, k) != getattr(pairs[id(b)], k) for k in ("color", "star", "size", "width", "at", "shift", "side", "folded"))]
-    if styled:
-        lines.append("changed the look or place of " + ", ".join(styled[:6]) + (f" and {len(styled) - 6} more" if len(styled) > 6 else ""))
-    if norm(old.root.text) != norm(new.root.text):
-        lines.append(f'renamed the middle to "{plain(new.root.text)}"')
-    return lines
+    was = pair_up(old, new)
+    now = {id(o): n for n in new.all() for o in [was.get(id(n))] if o}
+    own = {id(b): (b.color, b.side) for b in old.root.kids}
+    freeze_sides(old)  # moving a main branch makes the app write down all sides and colours: that is not the user's doing
+    moved, renamed, added, looks, turned = [], [], [], {}, bool(old.root.columns) != bool(new.root.columns)
+    is_loose = lambda b, m: b.loose and b.parent is m.root
+    look = lambda say, b: looks.setdefault(say, []).append(b)
+    for n in new.all():
+        o, name = was.get(id(n)), plain(n.text)
+        if o is None:
+            if id(n.parent) in was:
+                more = n.count()
+                added.append(f'added "{name}" ' + ("as a loose bubble" if is_loose(n, new) else f"under {plain(n.parent.text)}") + (f" (+{more} under it)" if more else ""))
+            continue
+        same = [k for k in n.kids if id(k) in was and was[id(k)].parent is o and not is_loose(k, new) and not is_loose(was[id(k)], old)]
+        spot = {id(k): i for i, k in enumerate(o.kids)}
+        for i in out_of_order([spot[id(was[id(k)])] for k in same]):
+            ahead = [k for k in n.kids[:place(same[i])] if not is_loose(k, new)]
+            moved.append(f'moved "{plain(same[i].text)}" ' + (f'after "{plain(ahead[-1].text)}"' if ahead else "to the front"))
+        if plain(o.text) != name:
+            renamed.append(f'renamed "{plain(o.text)}" to "{name}"' if n.parent else f'renamed the middle to "{name}"')
+        freed = n.parent and is_loose(n, new) != is_loose(o, old)
+        if freed:
+            look("made loose" if is_loose(n, new) else "connected to the middle" if n.parent is new.root else f"moved to {plain(n.parent.text)}", n)
+        elif n.parent and o.parent is not was.get(id(n.parent)):
+            moved.append(f'moved "{name}" to {plain(n.parent.text)}')
+        color, side = own.get(id(o), (o.color, o.side))
+        if n.color not in (color, o.color):
+            look(f"coloured {n.color}" if n.color else "automatic colour", n)
+        if n.side and n.side not in (side, o.side) and not new.root.columns:
+            look(f"moved to the {n.side} side", n)
+        if n.star != o.star:
+            look("starred" if n.star else "star taken off", n)
+        if n.size != o.size:
+            look(f"made {'bigger' if n.size > o.size else 'smaller'} (size {n.size})", n)
+        if n.width != o.width:
+            look(f"made {n.width} wide" if n.width else "automatic width", n)
+        if (n.at, n.shift) != (o.at, o.shift) and not turned and not freed:
+            look("placed by hand" if n.at or n.shift else "placed by the app again", n)
+        if n.folded != o.folded:
+            look("folded" if n.folded else "unfolded", n)
+        if n.check != o.check:
+            look("tick box removed" if n.check is None else "ticked" if n.check else "got a tick box" if o.check is None else "unticked", n)
+        ends = [t if isinstance(t, str) else plain(t.text) for t in n.to]
+        old_ends = [t if isinstance(t, str) else plain(now[id(t)].text) if id(t) in now else "" for t in o.to]
+        renamed += [f'drew an arrow from "{name}" to "{t}"' for t in ends if t not in old_ends]
+        renamed += [f'took away the arrow from "{name}" to "{t}"' for t in old_ends if t and t not in ends]
+    gone = [f'removed "{plain(o.text)}"' for o in old.all() if id(o) not in now and id(o.parent) in now]
+    first = [] if old.root.columns == new.root.columns else [
+        "switched to columns" if turned and new.root.columns else "switched from columns to the map layout" if turned else "changed the width of the columns"]
+    return first + moved + renamed + added + gone + [f"{say}: {names(b)}" for say, b in looks.items()]
 
 
 # ---------- files ----------
@@ -773,7 +937,7 @@ def guide():
     """The first line of every new map: tells any AI that opens the file how it works."""
     return (
         '<!-- MIND MAP for MD Viewer. Every "- " line is a bubble, indented under its parent. Options in one {...} at the end of a line: '
-        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow). Change single lines, never rewrite the file: '
+        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow); on the title line: columns (main branches side by side). Change single lines, never rewrite the file: '
         f'the user edits it too. Fastest, without reading the map: {command()} help -->'
     )
 
@@ -877,6 +1041,36 @@ def open_in_app(path):
         subprocess.Popen([exe, path] if os.path.isfile(exe) else ["pyw", os.path.join(here, "mdviewer_app.pyw"), path])
 
 
+def look(path, picture=""):
+    """How the map looks in MD Viewer: only the page itself knows how large its bubbles are."""
+    import base64
+    import http.client
+    import json
+    port, d, status = int(os.environ.get("MDVIEWER_PORT") or 47317), None, 0
+    try:
+        app = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
+        app.request("POST", "/__look", json.dumps({"path": os.path.abspath(path), "picture": bool(picture)}))
+        answer = app.getresponse()
+        status, body = answer.status, answer.read()
+        d = json.loads(body) if status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    if status == 204:  # it does not know the question
+        raise Oops("the MD Viewer that is open is an older version: the user has to close it and open it again")
+    if not d:
+        raise Oops("MD Viewer does not show this map now. Open it first (open), and try again a few seconds later")
+    if picture:
+        with open(picture, "wb") as f:
+            f.write(base64.b64decode(d["picture"]))
+        print("saved", os.path.abspath(picture))
+    facts = ["columns" if d["columns"] else "map around the middle", f"{d['width']} x {d['height']}"]
+    facts += [f"{d[key]} {say}" for key, say in (("placed", "placed by hand"), ("loose", "loose"), ("folded", "folded")) if d[key]]
+    print(", ".join(facts))
+    pairs = "; ".join(" / ".join(p) for p in d["pairs"])
+    print(f"{d['overlaps']} overlaps: {pairs}" if d["overlaps"] else "nothing overlaps")
+    return 0
+
+
 def pick_file(args):
     """The map to work on: named, or the only one in this folder."""
     for i, a in enumerate(args):
@@ -921,12 +1115,21 @@ def main(args):
         open_in_app(os.path.abspath(path))
         print("opened", path)
         return 0
+    if rest and rest[0] == "check":
+        return look(path)
+    if rest and rest[0] == "snapshot":  # without a name: a temporary file, not in the user's folder
+        name = " ".join(rest[1:]) or os.path.join(os.environ.get("TEMP") or os.path.expanduser("~"), file_key(path) + ".png")
+        return look(path, name if name.lower().endswith(".png") else name + ".png")
+    later = []
     with only_one(path):
-        return work(args, path, rest)
+        result = work(args, path, rest, later)
+    for line in later:  # with the file free again: the page may be saving to it
+        result = main([path] + line.split(None, 1)) or result
+    return result
 
 
-def work(args, path, rest):
-    """Look at or change one map."""
+def work(args, path, rest, later):
+    """Look at or change one map. Lines that only ask something go to `later`, to be answered after the changes."""
     text, crlf, bom = read_file(path)
     m, seen = parse(text), recall(path, "seen")
     if rest and rest[0] in ("show", "find", "comments"):
@@ -946,6 +1149,11 @@ def work(args, path, rest):
     commands = split_commands([s for a in rest for s in a.split("\n")])
     if not commands and not sys.stdin.isatty():
         commands = split_commands(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace").replace("\r\n", "\n").split("\n"))
+    questions = [line for line, _ in commands if line.split()[0].lower() in ("show", "find", "comments", "check", "snapshot")]
+    later += [line.strip() for line in questions]
+    commands = [c for c in commands if c[0] not in questions]
+    if questions and not commands:
+        return 0
     changed_by_user = news(parse(seen), m) if seen is not None and seen != text else []
     if not commands:  # just looking
         print(show(m))
@@ -964,7 +1172,7 @@ def work(args, path, rest):
         remember(path, "seen", before)
         os.remove(memory(path, "after"))
         print("undone")
-        return 0
+        return again(path, commands[1:]) if commands[1:] else 0
 
     done, failed = [], []
     for line, block in commands:

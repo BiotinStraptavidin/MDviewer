@@ -32,6 +32,11 @@ at the end of a line: a colour (red orange yellow green teal blue purple pink gr
 `loose` (not connected), `left` or `right` (side of the middle), `to="Other bubble"` (an arrow), `at=400,-200` (pinned that far
 from its parent) and `shift=60,-40` (nudged from its automatic place). The app places all other bubbles itself.
 
+It can do that in two ways. Normally the branches go around the title. With `{columns}` on the title line (the Columns button) the
+main branches stand side by side in the order of the file, with everything under them from top to bottom and the title as a heading
+above, so a storyline or a chapter plan reads like a text: left to right, then down. `columns=300` makes every column 300 wide,
+`width=300` on a main branch only that one.
+
 In the map:
 
 | | |
@@ -40,6 +45,9 @@ In the map:
 | Tab, Enter | new bubble under it, next to it |
 | Double-click an empty spot | loose bubble; it can carry a whole map of its own |
 | Drag | onto a bubble: under it; onto its top or bottom edge: before or after it; to an empty spot: pinned there |
+| Columns | main branches side by side, or around the title again; bubbles you placed by hand go back in line (Ctrl+Z undoes it) |
+| Drag, in columns | a whole column to another place in the row; a bubble between two others (more to the right: one level deeper), or out of the columns to put it aside |
+| Alt+arrows | move the selected bubble up or down, or its column left or right |
 | Handles on the selected bubble | size and width |
 | Toolbar | colour, size, star, arrow, comment for the AI, fold, detach, remove |
 | Ctrl+M | comment for the AI |
@@ -58,6 +66,10 @@ size Neutrophils bigger
 link Glutamine > Neutrophils
 EOF
 ```
+
+One command can act on many bubbles (`color level 2 grey`, `fold all`, `star T cells/*`), and `layout columns` or `layout map` places
+the whole map. While a map is open in the app, `check` tells how large it is and whether anything overlaps, and `snapshot` saves a
+picture of it.
 
 How it works: the local server answers a waiting map the moment its file changes, so a change is on screen in well under a tenth
 of a second. The map is drawn on a canvas, and only the part in view, so size is hardly a limit (tried with 10,000 bubbles).

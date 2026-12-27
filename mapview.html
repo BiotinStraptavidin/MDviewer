@@ -91,6 +91,7 @@ header button svg{display:block;margin:3px 0}
   <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 2 5l2.5 2.5M2 5h5a3 3 0 0 1 0 6H5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 10 5 7.5 7.5M10 5H5a3 3 0 0 0 0 6h2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="follow" aria-pressed="false" title="Move the view to changes made by the AI">Follow edits</button>
+  <button id="cols" aria-pressed="false" title="Columns: the main branches side by side, everything under them from top to bottom">Columns</button>
   <button id="astext" title="Show this map as text (with Review and the editor)">Text</button>
   <button id="theme" title="Light / dark">◐ Auto</button>
   <button id="full" title="Full screen (F11)">⛶</button>
@@ -148,7 +149,7 @@ const COMMENT = /<!--[\s\S]*?-->/g, NOTE = /^<!--\s*NOTE FOR AI(?:\s*\(about "[^
 const BULLET = /^(\s*)([-*+]|\d{1,3}[.)])(?:\s+([\s\S]*))?$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 
 const bubble = p => Object.assign({ id: 0, text: '', mark: '- ', indent: '', kids: [], parent: null, color: '', star: false, size: 1, width: 0,
-  at: null, shift: null, side: '', folded: false, loose: false, to: [], toNames: [], check: null, notes: [], extra: '', head: 0,
+  at: null, shift: null, side: '', folded: false, loose: false, columns: 0, to: [], toNames: [], check: null, notes: [], extra: '', head: 0,
   raw: '', src: null, after: [], dirty: false, draft: false, v: null }, p);
 const plain = t => t.replace(/<br\s*\/?>/gi, ' ').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim();
 const norm = t => plain(t).toLowerCase();
@@ -166,6 +167,7 @@ function readOptions(body){                            // the inside of {...}; n
     else if ((key === 'star' || key === 'folded' || key === 'loose') && !val) out[key] = true;
     else if (key === 'size' && num) out.size = tidy(clamp(+val, .3, 6));
     else if (key === 'width' && num) out.width = Math.trunc(clamp(+val, 40, 2000));
+    else if (key === 'columns' && (!val || num)) out.columns = val ? Math.trunc(clamp(+val, 120, 900)) : 1;       // 1: the usual width
     else if ((key === 'at' || key === 'shift') && /^-?[\d.]+,-?[\d.]+$/.test(val)) out[key] = val.split(',').map(x => tidy(+x));
     else if (key === 'to' && val) to.push(val);
     else return null;
@@ -238,6 +240,7 @@ function finder(all){                                   // a name, or "Parent > 
 function nameOf(b, find){ let n = plain(b.text), p = b.parent; for (; find(n) !== b && p; p = p.parent) n = plain(p.text) + ' > ' + n; return n; }   // the shortest name that leads back to it
 function compose(b, name){
   const o = [];
+  if (b.columns) o.push(b.columns > 1 ? 'columns=' + b.columns : 'columns');
   if (b.color) o.push(b.color);
   if (b.star) o.push('star');
   if (b.size !== 1) o.push('size=' + b.size);
@@ -298,7 +301,7 @@ let saving = null;
 function index(){
   ids = new Map(); all = []; shown = []; linked = [];
   const walk = (b, depth, hidden) => {
-    b.depth = depth; b.under = 0; b.free = b.loose && depth === 1; ids.set(b.id, b); all.push(b);        // free: not connected to anything (yet)
+    b.depth = depth; b.under = 0; b.free = b.loose && depth === 1; b.col = depth > 1 ? b.parent.col : depth ? b : null; ids.set(b.id, b); all.push(b);        // free: not connected to anything (yet); col: the main branch it is in
     b.v = views.get(b.id); if (!b.v) views.set(b.id, b.v = { on: false, x: 0, y: 0 });
     if (!hidden) shown.push(b);
     if (b.to.length) linked.push(b);
@@ -336,13 +339,15 @@ const lookOf = b => JSON.stringify([b.text, b.color, b.star, b.size, b.width, b.
 // Give every bubble in a new version of the file the identity it had in the old one, so it stays the
 // same thing on screen: it moves or changes instead of vanishing and coming back.
 function adopt(old, now){
-  const fresh = [], changed = [], used = new Set([1]);
+  const fresh = [], changed = [], used = new Set([1]); let counts = null;
+  const count = m => { const n = new Map(); for (const b of branch(m.root)) { const k = norm(b.text); n.set(k, (n.get(k) || 0) + 1); } return n; };
+  const extra = (b, mine) => { counts = counts || [count(old), count(now)]; const k = norm(b.text); return (counts[mine].get(k) || 0) > (counts[1 - mine].get(k) || 0); };       // words that are in both versions as often did not change: that bubble is somewhere else
   const pair = (o, n) => { n.id = o.id; n.was = o; used.add(o.id); };
   const match = (o, n) => {                             // the same bubble in both versions: pair up what is under it
-    const left = new Map(), rest = [];
+    const left = new Map(); let rest = [];
     for (const c of o.kids) if (!c.draft && !used.has(c.id)) { const k = norm(c.text); left.has(k) ? left.get(k).push(c) : left.set(k, [c]); }
     for (const c of n.kids) { const l = left.get(norm(c.text)); if (l && l.length) pair(l.shift(), c); else rest.push(c); }
-    const over = [...left.values()].flat();
+    let over = [...left.values()].flat(); if (rest.length && over.length) { over = over.filter(c => extra(c, 0)); rest = rest.filter(c => extra(c, 1)); }
     if (rest.length * over.length < 20000) for (const c of rest) {            // reworded: the most similar one that is left
       let best = null, top = .45;
       for (const x of over) if (!used.has(x.id)) { const s = alike(x.text, c.text); if (s > top) { top = s; best = x; } }
@@ -428,18 +433,34 @@ async function watch(){                                 // the server answers th
     let pause = away ? 1000 : 0, d = null;
     try {
       asking = new AbortController();
-      const r = await fetch('__md?v=' + encodeURIComponent(asked) + (away ? '' : '&wait=20'), { cache: 'no-store', signal: asking.signal });
+      const r = await fetch('__md?v=' + encodeURIComponent(asked) + '&wait=' + (away ? 0 : 20), { cache: 'no-store', signal: asking.signal });
       if (r.status === 200) d = await r.json(); else if (!away && performance.now() - t0 < 100) pause = 400;
       failures = 0; $('dot').classList.remove('off'); $('dot').title = 'Watching for changes';
     } catch (e) {
       if (e.name !== 'AbortError') { pause = 700; if (++failures > 2) { $('dot').classList.add('off'); $('dot').title = 'Viewer is not running'; setSave('viewer stopped — open the file again to resume'); } }
     }
-    if (d) {
+    if (d && d.look) { try { await describe(d.picture); } catch (e) { console.error(e); pause = 400; } }
+    else if (d) {
       while (saving !== null || (grab && grab.moved)) await new Promise(r => setTimeout(r, 15));       // first finish our own save, or what is being dragged
       if (version === asked) try { onDisk(d); } catch (e) { console.error(e); pause = 400; }          // otherwise it is older than what is here now: ask again
     }
     await new Promise(r => { wake = r; setTimeout(r, pause); });
   }
+}
+async function describe(picture){                       // mindmap.py asks how the map looks: its size, what overlaps, and a picture
+  const b = bounds(), row = [...shown].sort((a, b) => a.v.ty - b.v.ty), over = [];
+  for (let i = 0; i < row.length && over.length < 200; i++) for (let j = i + 1, a = row[i].v; j < row.length && row[j].v.ty < a.ty + a.h - 1; j++) { const c = row[j].v; if (c.tx < a.tx + a.pw - 1 && a.tx < c.tx + c.pw - 1) over.push([plain(row[i].text), plain(row[j].text)]); }
+  const d = { width: Math.round(b.r - b.l), height: Math.round(b.b - b.t), columns: !!map.root.columns, overlaps: over.length, pairs: over.slice(0, 8), placed: all.filter(b => b.at || b.shift).length, loose: all.filter(b => b.free).length, folded: all.filter(b => b.folded && b.under).length };
+  if (picture) {                                        // the whole map as it is now, without the selection; large maps get smaller letters
+    const c = document.createElement('canvas'), pad = 24, k = Math.min(1.5, 2400 / (b.r - b.l + 2 * pad), 2400 / (b.b - b.t + 2 * pad)), now = shown.map(({ v }) => [v, v.x, v.y, v.flash]), was = { dpr, sel, hits, inView, arrows };
+    c.width = Math.ceil((b.r - b.l + 2 * pad) * k); c.height = Math.ceil((b.b - b.t + 2 * pad) * k);
+    for (const [v] of now) { v.x = v.tx; v.y = v.ty; v.flash = null; }
+    dpr = 1; sel = 0; hits = [];
+    try { scene(c.getContext('2d', { alpha: false }), { x: (pad - b.l) * k, y: (pad - b.t) * k, k }, c.width, c.height, performance.now()); }
+    finally { for (const [v, x, y, f] of now) { v.x = x; v.y = y; v.flash = f; } ({ dpr, sel, hits, inView, arrows } = was); ctx = screen2d; }
+    d.picture = c.toDataURL('image/png').split(',')[1];
+  }
+  await fetch('__looks', { method: 'POST', body: JSON.stringify(d) });
 }
 function lookNow(){ if (asking) asking.abort(); if (wake) wake(); }        // back in view: do not wait for the next look
 
@@ -508,18 +529,22 @@ function flow(s, weight, fs, max, even){                // text set in lines no 
   });
   return { rows, w: best.widest, h: n * fs * LINE, fs };
 }
+const COLUMN = 250, INDENT = 22, GAP_COL = 36;           // the columns layout: every bubble in a column is as wide as the column, less what it is indented
+const cardWidth = b => Math.max(110, (b.col.width || (map.root.columns > 1 ? map.root.columns : COLUMN)) - INDENT * Math.max(0, b.depth - 2));
+const widthFor = b => !map.root.columns ? b.width : b.parent ? cardWidth(b) : 0;       // 0: as wide as its text
+const roomFor = (b, fs) => !map.root.columns || b.parent ? fs * 16 : Math.max(700, b.kids.reduce((w, c) => w + (c.free || c.at ? 0 : cardWidth(c) + GAP_COL), -GAP_COL));      // the title runs over all columns
 function measure(b){
-  const v = b.v, d = Math.min(b.depth, 3), fs = FS[d] * b.size;
-  const key = [d, b.size, b.width, b.check, b.text, ...b.notes].join('\n');
+  const v = b.v, d = Math.min(b.depth, 3), fs = FS[d] * b.size, width = widthFor(b), room = roomFor(b, fs), tag = map.root.columns && b.folded && b.under ? 20 + 7 * String(b.under).length : 0;
+  const key = [d, b.size, width, room, tag, b.check, b.text, ...b.notes].join('\n');
   if (v.key === key) return;
-  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4;
-  v.set = flow(b.text || '…', WT[d], fs, Math.max(fs * 2, (b.width ? b.width - 2 * v.px : fs * 16) - v.lead), !b.width);
-  v.pw = b.width || Math.ceil(Math.max(fs * 2.6, v.set.w + 2 * v.px + v.lead)); v.ph = Math.ceil(v.set.h + 2 * v.py);
+  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4; v.tag = tag;
+  v.set = flow(b.text || '…', WT[d], fs, Math.max(fs * 2, (width ? width - 2 * v.px : room) - v.lead - tag), !width);
+  v.pw = width || Math.ceil(Math.max(fs * 2.6, v.set.w + 2 * v.px + v.lead)); v.ph = Math.ceil(v.set.h + 2 * v.py);
   hang(b);
 }
 function hang(b){                                       // the comments hang under the bubble
-  const v = b.v; let y = v.ph; v.w = v.pw;
-  v.notes = b.notes.map(n => { const f = flow(n, 400, 12.5, 230, true), box = { y: y + 5, w: Math.ceil(f.w + 30), h: Math.ceil(f.h + 9), f }; y = box.y + box.h; v.w = Math.max(v.w, box.w + 8); return box; });
+  const v = b.v, room = map.root.columns && b.parent ? v.pw - 40 : 230; let y = v.ph; v.w = v.pw;
+  v.notes = b.notes.map(n => { const f = flow(n, 400, 12.5, room, true), box = { y: y + 5, w: Math.ceil(f.w + 30), h: Math.ceil(f.h + 9), f }; y = box.y + box.h; v.w = Math.max(v.w, box.w + 8); return box; });
   v.h = y;
 }
 
@@ -529,19 +554,20 @@ function hang(b){                                       // the comments hang und
 const GAP_X = 44, GAP_Y = 9, GAP_MAIN = 24;
 const SHAPE = { least: 640, tall: 1.2, mainLeast: 900, mainTall: 1.3 };     // how high a column gets before a next one starts, and how that grows with the map
 const AUTO = ['blue', 'green', 'orange', 'purple', 'teal', 'pink', 'yellow', 'red'];
-const midX = b => b.v.tx + b.v.pw / 2, midY = b => b.v.ty + b.v.ph / 2;
+const midX = b => b.v.tx + b.v.pw / 2, midY = b => b.v.ty + b.v.ph / 2, homeX = b => b.parent ? midX(b) : 0, homeY = b => b.parent ? midY(b) : 0;      // home: what `at` is counted from
 
 function dressBranches(){                               // a colour and a side for every main branch; both stay put when others come and go
   const mains = map.root.kids.filter(b => !b.free), used = Object.fromEntries(AUTO.map(t => [t, 0])), row = mains.filter(b => !b.at);
   for (const b of mains) { const t = b.color || b.v.tone; if (t in used) used[t]++; }
   for (const b of mains) if (!b.color && !b.v.tone) used[b.v.tone = AUTO.reduce((a, t) => used[t] < used[a] ? t : a)]++;
   for (const b of all) b.tone = b.color || (b.depth === 0 ? '' : b.free ? 'grey' : b.depth === 1 ? b.v.tone : b.parent.tone);
+  if (map.root.columns) { for (const b of mains) b.where = ''; return; }
   const n = { left: 0, right: 0 };
   for (const b of row) { b.where = b.side || b.v.side || ''; if (b.where) n[b.where]++; }
   for (const b of row) { if (!b.where) n[b.where = n.right <= n.left ? 'right' : 'left']++; b.v.side = b.where; }
 }
 function freezeSides(leaving){                          // before a main branch is moved or removed: write down side and colour, so the others keep theirs
-  for (const b of map.root.kids) { if (b.draft || !b.v || b.free || b === leaving) continue; if (!b.side && !b.at) { b.side = b.v.side; b.dirty = true; } if (!b.color && b.v.tone) { b.color = b.v.tone; b.dirty = true; } }
+  for (const b of map.root.kids) { if (b.draft || !b.v || b.free || b === leaving) continue; if (!b.side && !b.at && !map.root.columns) { b.side = b.v.side; b.dirty = true; } if (!b.color && b.v.tone) { b.color = b.v.tone; b.dirty = true; } }
 }
 
 function extent(b){                                     // the room a bubble and all under it takes: above and below its middle line, and in width
@@ -596,11 +622,13 @@ function put(b, x, y, dir){                             // x: the edge towards t
   pins(b);
 }
 function pins(b){
+  if (map.root.columns) { for (const c of b.kids) if (c.at) pile(c, homeX(b) + c.at[0] - c.v.pw / 2, homeY(b) + c.at[1] - c.v.ph / 2); return; }
   for (const c of b.kids) if (c.at) { const dir = c.at[0] < 0 ? -1 : c.at[0] > 0 ? 1 : b.dir || 1; put(c, midX(b) + c.at[0] - dir * c.v.pw / 2, midY(b) + c.at[1], dir); }
 }
 function arrange(){
   const r = map.root, v = r.v; whole = null;
-  dressBranches(); extent(r);
+  dressBranches(); if (r.columns) return arrangeColumns(r);
+  extent(r);
   r.dir = 0; v.tx = -v.pw / 2; v.ty = -v.ph / 2;
   if (r.folded) return;
   const walls = r.kids.filter(c => c.at).map(c => { const d = c.at[0] < 0 ? -1 : 1, x = c.at[0] - d * c.v.pw / 2; return { l: d > 0 ? x : x - c.W, r: d > 0 ? x + c.W : x, t: c.at[1] - c.A, b: c.at[1] + c.B }; }).sort((a, b) => a.t - b.t);
@@ -611,15 +639,44 @@ function arrange(){
     for (const c of row) put(c, dir * (v.pw / 2 + c.ox), c.oy, dir);
   }
   pins(r);
-  const parked = r.kids.filter(c => c.free && !c.at); if (!parked.length) return;           // loose bubbles without a place of their own wait in rows below the map
+  park(r.kids.filter(c => c.free && !c.at), (c, x, y) => put(c, x, y, 1), true);
+}
+function park(parked, place, centred){                  // loose bubbles without a place of their own wait in rows below the map
+  if (!parked.length) return;
   const waiting = new Set(parked.flatMap(shownUnder)), box = bounds(shown.filter(b => !waiting.has(b))), wide = Math.max(900, box.r - box.l), rows = [[]];
   let w = 0, y = box.b + 70;
   for (const c of parked) { if (w && w + c.W > wide) { rows.push([]); w = 0; } rows.at(-1).push(c); w += c.W + 26; }
   for (const row of rows) {
-    let x = (box.l + box.r - row.reduce((s, c) => s + c.W + 26, -26)) / 2; const up = Math.max(...row.map(c => c.A));
-    for (const c of row) { put(c, x, y + up, 1); x += c.W + 26; }
+    let x = centred ? (box.l + box.r - row.reduce((s, c) => s + c.W + 26, -26)) / 2 : 0; const up = Math.max(...row.map(c => c.A));
+    for (const c of row) { place(c, x, y + up); x += c.W + 26; }
     y += up + Math.max(...row.map(c => c.B)) + 22;
   }
+}
+// The other layout, {columns} on the title line: the main branches stand side by side, everything under them runs from top to
+// bottom, and the title is a heading above them. The top left corner is fixed: adding or renaming never moves what is before it.
+let board = null;                                        // where the columns are, for dragging
+function pile(b, x, y, least = 0){                      // b with its top left corner here, and below it all that is under it; returns where that ends
+  const v = b.v; let end = Math.max(v.h, least);
+  b.dir = 1; b.rail = null; b.W = v.w; v.tx = x + (b.shift ? b.shift[0] : 0); v.ty = y + (b.shift ? b.shift[1] : 0);
+  if (!b.folded) {
+    for (const c of b.kids) if (!c.at) { const deep = c.depth > 2, dx = deep ? INDENT : 0; end = pile(c, v.tx + dx, v.ty + end + (deep ? 8 : 14)) - v.ty; b.W = Math.max(b.W, dx + c.W); }
+    pins(b);
+  }
+  return y + end;
+}
+function arrangeColumns(r){
+  const v = r.v, heads = r.kids.filter(c => !c.at && !c.free), tall = Math.max(0, ...heads.map(c => c.v.h)), top = v.h - v.ph / 2 + 18; let x = 0;
+  r.dir = 1; v.tx = -v.px; v.ty = -v.ph / 2; board = { cols: [], top, heads: top + tall, bottom: top + tall, r: 0 };
+  if (r.folded) return;
+  for (const c of heads) { const end = pile(c, x, top, tall); board.cols.push({ head: c, l: x, r: board.r = x + c.W, t: top, b: end }); board.bottom = Math.max(board.bottom, end); x += c.W + GAP_COL; }
+  const walls = [{ l: v.tx, r: v.tx + v.w, t: v.ty, b: v.ty + v.h }, ...board.cols];
+  for (const c of r.kids.filter(c => c.at).sort((a, b) => a.at[1] - b.at[1])) {        // bubbles with a place of their own make room when a column grows into them
+    const l = c.at[0] - c.v.pw / 2; let t = c.at[1] - c.v.ph / 2, h = pile(c, l, t) - t;
+    for (let w; (w = walls.find(w => w.l < l + c.W + 8 && w.r > l - 8 && w.t < t + h + 8 && w.b > t - 8)); ) t = w.b + 20;
+    pile(c, l, t); walls.push({ l, r: l + c.W, t, b: t + h });
+  }
+  const parked = r.kids.filter(c => c.free && !c.at); for (const c of parked) { const h = pile(c, 0, 0); c.A = c.v.ph / 2; c.B = h - c.A; }
+  park(parked, (c, x, y) => pile(c, x, y - c.A));
 }
 let whole = null;                                        // the size of the whole map, worked out once per arrangement
 function bounds(list){
@@ -630,7 +687,7 @@ function bounds(list){
 }
 
 // ----- after any change: sizes, places, and then everything glides there -----
-const ghosts = [];
+const ghosts = []; let shape = null;                    // shape: which layout is on screen
 function refresh({ start = false, news = null, from = 'me', still = false } = {}){
   if (!map) return;
   index();
@@ -646,7 +703,8 @@ function refresh({ start = false, news = null, from = 'me', still = false } = {}
   if (news) for (const b of [...news.fresh, ...news.changed]) { const x = ids.get(b.id); if (x) x.v.flash = { t: now, fresh: news.fresh.includes(b) }; }
   if (news && news.fresh.length + news.changed.length) busy = now + FLASH;
   if (sel) sel = ids.has(sel) ? front(ids.get(sel)).id : 0;
-  if (start) { sel = shown.length < 2 ? 1 : 0; showStart(); } else if (!still) settle(news, from);
+  if (start) { sel = shown.length < 2 ? 1 : 0; showStart(); } else if (shape !== !!map.root.columns) showStart(false); else if (!still) settle(news, from);
+  shape = !!map.root.columns;
   glide(start || still);
   mini.stale = true;
   status(); if (!grab) buildTools();
@@ -681,7 +739,11 @@ function fitAll(jump){
   if (jump) { Object.assign(cam, goal); goal = null; } else startMove();
   draw(true);
 }
-function showStart(){ if (!W && !resize()) return; const b = bounds(), k = fitK(b); if (k >= .55) fitAll(true); else { auto = true; lookAt(0, 0, .8, true); } }
+function showStart(jump = true){
+  if (!W && !resize()) return;
+  const b = bounds(), k = fitK(b); if (k >= .55) return fitAll(jump);
+  auto = true; if (map.root.columns) lookAt(b.l + (W / 2 - SIDE) / .8, b.t + (H / 2 - TOP) / .8, .8, jump); else lookAt(0, 0, .8, jump);       // too big to read as a whole: columns start at the top left
+}
 function reveal(list){                                  // move the view just enough to see these
   const b = bounds(list), k = Math.min(cam.k, Math.max(.3, fitK(b))), g = goal || cam;
   const l = b.l * g.k + g.x, r = b.r * g.k + g.x, t = b.t * g.k + g.y, u = b.b * g.k + g.y;
@@ -755,6 +817,7 @@ function dress(){                                       // the colours of the cu
 }
 function skin(b){                                       // fill, edge and letters of one bubble
   const c = look.tone[b.tone];
+  if (!b.parent && map.root.columns) return { fill: '', edge: look.muted, ink: c ? c.strong : b.star ? look.accent : look.fg };       // the title of columns: a heading, not a bubble
   if (!c) return b.star ? { fill: look.accent, edge: look.accent, ink: '#fff' } : { fill: look.fg, edge: look.fg, ink: look.bg };
   return b.star || b.depth === 0 ? { fill: c.strong, edge: c.strong, ink: '#fff' } : { fill: b.depth === 1 ? c.main : c.fill, edge: c.edge, ink: look.fg };
 }
@@ -770,7 +833,7 @@ function drawText(f, x, y, room, ink, centred){
   }
 }
 const noteX = (b, n) => b.dir < 0 ? b.v.x + b.v.pw - 6 - n.w : b.v.x + 6;
-const edgeX = b => b.dir < 0 ? b.v.x - 13 : b.v.x + b.v.pw + 13;            // where the "+12" of a folded branch sits
+const edgeX = b => map.root.columns ? b.v.x + b.v.pw - 6 - b.v.tag / 2 : b.dir < 0 ? b.v.x - 13 : b.v.x + b.v.pw + 13;            // where the "+12" of a folded branch sits
 function drawBubble(b, k, t, solid = 1){
   const v = b.v, c = skin(b), letters = v.fs * k, r = Math.min(v.ph / 2, v.fs * 1.15);
   if (v.ph * k < 4) { ctx.fillStyle = c.edge; ctx.fillRect(v.x, v.y, v.pw, v.ph); return; }                     // far away: a coloured bar
@@ -783,7 +846,7 @@ function drawBubble(b, k, t, solid = 1){
     const e = hover === b ? 1.3 : .7;
     if (solid < 1) {                                     // a dragged bubble lets you see what is under it
       ctx.beginPath(); ctx.roundRect(v.x, v.y, v.pw, v.ph, r); ctx.fillStyle = c.fill; ctx.globalAlpha = solid; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = c.edge; ctx.lineWidth = 2 * e; ctx.stroke();
-    } else {                                             // the border is a second filled shape: outlines are six times slower to draw
+    } else if (c.fill) {                                 // the border is a second filled shape: outlines are six times slower to draw
       ctx.fillStyle = c.edge; ctx.beginPath(); ctx.roundRect(v.x - e, v.y - e, v.pw + 2 * e, v.ph + 2 * e, r + e); ctx.fill();
       if (c.fill !== c.edge) { ctx.fillStyle = c.fill; ctx.beginPath(); ctx.roundRect(v.x + e, v.y + e, v.pw - 2 * e, v.ph - 2 * e, r - e); ctx.fill(); }
     }
@@ -794,7 +857,7 @@ function drawBubble(b, k, t, solid = 1){
         if (b.check) { ctx.beginPath(); ctx.moveTo(x + s * .22, y + s * .52); ctx.lineTo(x + s * .43, y + s * .73); ctx.lineTo(x + s * .8, y + s * .27); ctx.stroke(); }
       }
       if (b.check) ctx.globalAlpha = .55;
-      drawText(v.set, v.x + v.px + v.lead, v.y + v.py, v.pw - 2 * v.px - v.lead, c.ink, b.depth < 2); ctx.globalAlpha = 1;
+      drawText(v.set, v.x + v.px + v.lead, v.y + v.py, v.pw - 2 * v.px - v.lead - v.tag, c.ink, b.depth < 2 && !!c.fill); ctx.globalAlpha = 1;
     }
   }
   for (const n of v.notes) {
@@ -805,14 +868,18 @@ function drawBubble(b, k, t, solid = 1){
   }
   if (b.folded && b.under) {
     const x = edgeX(b), y = v.y + v.ph / 2, s = '+' + b.under; ctx.font = font = '600 11px system-ui';
-    const w = Math.max(20, ctx.measureText(s).width + 11); ctx.beginPath(); ctx.roundRect(b.dir < 0 ? x + 10 - w : x - 10, y - 10, w, 20, 10); ctx.fillStyle = look.tone[b.tone || 'grey'].strong; ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(s, (b.dir < 0 ? x + 10 - w : x - 10) + w / 2, y + 4); ctx.textAlign = 'left';
+    const w = Math.max(20, ctx.measureText(s).width + 11), l = map.root.columns ? x - w / 2 : b.dir < 0 ? x + 10 - w : x - 10; ctx.beginPath(); ctx.roundRect(l, y - 10, w, 20, 10); ctx.fillStyle = look.tone[b.tone || 'grey'].strong; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(s, l + w / 2, y + 4); ctx.textAlign = 'left';
   }
 }
 function wire(path, a, c, far, b){                       // the line from a bubble to one under it
   if (b && b.rail && !b.at && !(grab && grab.set && grab.set.has(b))) {                    // through the gap between the nearer columns, then to its place
     const d = b.dir, x1 = b.depth === 1 ? a.x + (d > 0 ? a.pw : 0) : d > 0 ? a.x + a.w : a.x + a.pw - a.w, x2 = d > 0 ? c.x : c.x + c.pw, rx = x1 + d * b.rail.x, y1 = a.y + a.ph / 2 + b.rail.y, y2 = c.y + c.ph / 2, m = (rx + x2) / 2;
     if ((x2 - rx) * d > 6) { path.moveTo(b.depth === 1 ? x1 : d > 0 ? a.x + a.pw : a.x, y1); path.lineTo(rx, y1); if (far) path.lineTo(x2, y2); else path.bezierCurveTo(m, y1, m, y2, x2, y2); return; }
+  }
+  if (b && map.root.columns && !b.at) {                  // columns: down along the left side of the one it is under, then to the bubble
+    const x = a.x + INDENT / 2, y = c.y + c.ph / 2, r = Math.min(7, INDENT / 2); path.moveTo(x, a.y + a.h - 2);
+    if (far) path.lineTo(x, y); else { path.lineTo(x, y - r); path.quadraticCurveTo(x, y, x + r, y); } path.lineTo(c.x, y); return;
   }
   const ay = a.y + a.ph / 2, cy = c.y + c.ph / 2, right = c.x + c.pw / 2 >= a.x + a.pw / 2, x1 = right ? a.x + a.pw : a.x, x2 = right ? c.x : c.x + c.pw;
   if (far) { path.moveTo(x1, ay); path.lineTo(x2, cy); }
@@ -827,10 +894,15 @@ function leave(v, x, y, gap){                           // where the line from t
 function drawArrow(a, b, hot, k){
   const ax = a.x + a.pw / 2, ay = a.y + a.ph / 2, bx = b.x + b.pw / 2, by = b.y + b.ph / 2, d = Math.hypot(bx - ax, by - ay) || 1, bend = Math.min(70, d * .2), path = new Path2D();
   let mx = (ax + bx) / 2 - (by - ay) / d * bend, my = (ay + by) / 2 + (bx - ax) / d * bend, [x1, y1] = leave(a, mx, my, 2), [x2, y2] = leave(b, mx, my, 5), midX = (x1 + 2 * mx + x2) / 4, midY = (y1 + 2 * my + y2) / 4;
-  path.moveTo(x1, y1);
-  if (b.pw && Math.min(a.x + a.pw, b.x + b.pw) - Math.max(a.x, b.x) > Math.min(a.pw, b.pw) * .4) {        // one above the other: go around the outside, not behind the bubbles in between
+  const cols = map.root.columns && b.pw, gap = Math.max(a.x, b.x) - Math.min(a.x + a.pw, b.x + b.pw), ahead = b.x > a.x, level = Math.abs(a.y - b.y) < 1;
+  if (cols && gap >= 2 * GAP_COL && level && a.y <= board.top + 1) {     // main branches further apart: over the ones in between, under the title
+    const up = Math.min(24 + Math.min(40, d * .03), Math.max(12, (a.y - map.root.v.ty - map.root.v.h) / .75 - 5)); path.moveTo(x1 = ax, y1 = a.y - 2); mx = x2 = bx; y2 = b.y - 5; my = y2 - up; path.bezierCurveTo(ax, y1 - up, bx, my, x2, y2); midX = (ax + bx) / 2; midY = y1 - up * .75;
+  } else if (cols && gap > 0) {                           // from column to column: straight through the gap
+    path.moveTo(x1 = ahead ? a.x + a.pw + 3 : a.x - 3, y1 = level ? a.y + Math.min(a.ph, b.ph, 38) / 2 : ay); x2 = ahead ? b.x - 5 : b.x + b.pw + 5; my = y2 = level ? y1 : by; midX = mx = (x1 + x2) / 2; midY = (y1 + y2) / 2;
+    path.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+  } else if (path.moveTo(x1, y1), b.pw && Math.min(a.x + a.pw, b.x + b.pw) - Math.max(a.x, b.x) > Math.min(a.pw, b.pw) * .4) {        // one above the other: go around the outside, not behind the bubbles in between
     const out = ax + bx >= 0 ? 1 : -1; path.moveTo(x1 = out > 0 ? a.x + a.pw + 2 : a.x - 2, y1 = ay); x2 = out > 0 ? b.x + b.pw + 5 : b.x - 5; y2 = by;
-    mx = (out > 0 ? Math.max(x1, x2) : Math.min(x1, x2)) + out * (24 + Math.min(70, Math.abs(by - ay) * .16)); my = by;
+    mx = (out > 0 ? Math.max(x1, x2) : Math.min(x1, x2)) + out * (24 + (cols ? 0 : Math.min(70, Math.abs(by - ay) * .16))); my = by;
     path.bezierCurveTo(mx, y1, mx, y2, x2, y2); midX = (x1 + 6 * mx + x2) / 8; midY = (y1 + y2) / 2;
   } else path.quadraticCurveTo(mx, my, x2, y2);
   ctx.strokeStyle = ctx.fillStyle = hot ? look.accent : look.muted; ctx.lineWidth = Math.max(hot ? 2.6 : 1.8, .8 / k); ctx.setLineDash([7, 5]); ctx.stroke(path); ctx.setLineDash([]);
@@ -853,9 +925,9 @@ function scene(target, cam, W, H, t){                   // draws everything that
     const row = new Map(), px = k * dpr;
     list = shown.filter(b => { if (b.v.ph * px > 1.5) return true; const lane = b.depth * 2 + (b.dir < 0), y = Math.round(b.v.y * px); if (row.get(lane) === y) return false; row.set(lane, y); return true; });
   }
-  const wires = new Map(), far = k < .12;                // lines first, all of one colour in one go
+  const wires = new Map(), far = k < .12, r0 = map.root;                // lines first, all of one colour in one go
   for (const b of list) {
-    if (!b.parent || b.free) continue;
+    if (!b.parent || b.free || (r0.columns && (b.depth < 3 || (grab && b === grab.b && grab.moved)))) continue;
     const p = b.parent.v, v = b.v;
     if (Math.max(p.x + p.pw, v.x + v.pw) < l || Math.min(p.x, v.x) > r || Math.max(p.y + p.ph, v.y + v.ph) < u || Math.min(p.y, v.y) > d) continue;       // the line is outside the window
     const key = b.tone + (b.depth === 1 ? '+' : ''); let path = wires.get(key); if (!path) wires.set(key, path = new Path2D());
@@ -874,15 +946,18 @@ function scene(target, cam, W, H, t){                   // draws everything that
     const v = b.v; if (v.x - v.w > r || v.x + v.w + 40 < l || v.y > d || v.y + v.h < u) continue;
     inView++; if (held && held.has(b)) top.push(b); else drawBubble(b, k, t);
   }
-  const drop = grab && grab.drop;
-  if (drop) {
+  const drop = grab && grab.drop, carried = held && r0.columns;
+  const mark = () => {                                  // where it will land
     ctx.strokeStyle = look.accent; ctx.lineWidth = 3 / Math.min(1, k);
     if (drop.kind === 'under') { const v = drop.to.v; ctx.beginPath(); ctx.roundRect(v.x - 4, v.y - 4, v.pw + 8, v.ph + 8, Math.min(v.ph / 2, v.fs * 1.15) + 4); ctx.stroke(); }
-    if (drop.kind === 'order') { ctx.beginPath(); ctx.moveTo(drop.x, drop.y); ctx.lineTo(drop.x + drop.dir * 90, drop.y); ctx.stroke(); }
-  }
-  for (const b of top) { if (b === grab.b) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 16 * dpr; ctx.shadowOffsetY = 4 * dpr; } drawBubble(b, k, t, .78); ctx.shadowColor = 'transparent'; }
+    if (drop.kind === 'order') { ctx.beginPath(); ctx.moveTo(drop.x, drop.y); if (drop.tall) ctx.lineTo(drop.x, drop.y + drop.tall); else ctx.lineTo(drop.x + drop.dir * (drop.wide || 90), drop.y); ctx.stroke(); }
+    if (drop.kind === 'order' && carried) { ctx.fillStyle = look.accent; ctx.beginPath(); ctx.arc(drop.x, drop.y, 5 / Math.min(1, k), 0, 7); ctx.fill(); }
+  };
+  if (drop && !carried) mark();
+  for (const b of top) { if (b === grab.b) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 16 * dpr; ctx.shadowOffsetY = 4 * dpr; } drawBubble(b, k, t, carried ? .6 : .78); ctx.shadowColor = 'transparent'; }
+  if (drop && carried) mark();                          // over what is held: in columns that is as wide as the place it goes to
   const s = ids.get(sel);
-  if (s && s.v.on && !(editing && editing.id === sel)) { const v = s.v, o = 3.5; ctx.strokeStyle = look.accent; ctx.lineWidth = Math.max(2.2, 2 / k); ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, Math.min(v.ph / 2, v.fs * 1.15) + o); ctx.stroke(); }
+  if (s && s.v.on && !carried && !(editing && editing.id === sel)) { const v = s.v, o = 3.5; ctx.strokeStyle = look.accent; ctx.lineWidth = Math.max(2.2, 2 / k); ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, Math.min(v.ph / 2, v.fs * 1.15) + o); ctx.stroke(); }
   if (hits.length) { ctx.strokeStyle = look.amber; ctx.lineWidth = Math.max(3, 2 / k); for (const b of hits) if (b.v.on) { const v = b.v; ctx.beginPath(); ctx.roundRect(v.x - 2, v.y - 2, v.pw + 4, v.ph + 4, Math.min(v.ph / 2, v.fs * 1.15) + 2); ctx.stroke(); } }
   if (linking && linking.x !== undefined) { const a = ids.get(linking.from); if (a) drawArrow(a.v, { x: linking.x, y: linking.y, pw: 0, ph: 0 }, true, k); }
   ctx = screen2d;
@@ -891,7 +966,7 @@ function overlay(){                                     // the parts that are or
   const k = cam.k, b = ids.get(sel), at = (el, x, y) => { el.style.left = x + 'px'; el.style.top = y + 'px'; };
   if (editing) { const v = views.get(editing.id); ed.style.transform = `translate(${cam.x + v.x * k}px,${cam.y + v.y * k}px) scale(${k})`; }
   const busyHands = editing || linking || (grab && grab.moved && !grab.sizing), on = b && b.v.on && !busyHands;
-  for (const id of ['gsize', 'gwide', 'tools']) $(id).hidden = !on;
+  for (const id of ['gsize', 'gwide', 'tools']) $(id).hidden = !on || (id === 'gwide' && !b.parent && !!map.root.columns);
   if (on) {
     const v = b.v, x = cam.x + v.x * k, y = cam.y + v.y * k, w = v.pw * k, h = v.ph * k, left = b.dir < 0;
     at($('gsize'), left ? x - 5 : x + w + 5, y + h + 5); $('gsize').style.cursor = left ? 'nesw-resize' : 'nwse-resize'; at($('gwide'), left ? x - 4 : x + w + 4, y + h / 2 - 3);
@@ -926,7 +1001,7 @@ stage.addEventListener('wheel', e => {
   const r = canvas.getBoundingClientRect(), px = e.deltaMode === 1 ? 33 : 1, dx = e.deltaX * px, dy = e.deltaY * px;
   if (e.ctrlKey) zoomAt(e.clientX - r.left, e.clientY - r.top, cam.k * Math.exp(-dy * (Math.abs(dy) >= 50 ? .0022 : .011)));     // pinch, or Ctrl + wheel
   else if (!dx && Math.abs(dy) >= 60 && Number.isInteger(dy)) zoomAt(e.clientX - r.left, e.clientY - r.top, cam.k * Math.exp(-dy * .0018));       // a mouse wheel zooms
-  else { goal = null; auto = false; cam.x -= dx; cam.y -= dy; draw(true); }                                                                 // two fingers on a touchpad move the view
+  else { goal = null; auto = false; cam.x -= dx; cam.y -= dy; if (grab && grab.set) { grab.x -= dx; grab.y -= dy; } draw(true); }             // two fingers on a touchpad move the view
 }, { passive: false });
 $('zin').onclick = () => zoomAt(W / 2, H / 2, cam.k * 1.25);
 $('zout').onclick = () => zoomAt(W / 2, H / 2, cam.k / 1.25);
@@ -945,8 +1020,8 @@ function pick(x, y){                                    // what is at this point
   for (let i = shown.length - 1; i >= 0; i--) {
     const b = shown[i], v = b.v;
     if (x < v.x - v.w - 40 || x > v.x + v.w + 40 || y < v.y - 6 || y > v.y + v.h + 4) continue;
+    if (b.folded && b.under && Math.abs(y - v.y - v.ph / 2) < 13 && Math.abs(x - edgeX(b)) < (map.root.columns ? v.tag / 2 : 24) && (map.root.columns || x <= v.x - 3 || x >= v.x + v.pw + 3)) return { b, part: 'fold' };
     if (x > v.x - 3 && x < v.x + v.pw + 3 && y > v.y - 3 && y < v.y + v.ph + 3) return { b, part: b.check !== null && x < v.x + v.px + v.fs * 1.1 ? 'check' : 'bubble' };
-    if (b.folded && b.under && Math.abs(x - edgeX(b)) < 24 && Math.abs(y - v.y - v.ph / 2) < 13) return { b, part: 'fold' };
     for (let j = 0; j < v.notes.length; j++) { const n = v.notes[j], nx = noteX(b, n); if (x > nx && x < nx + n.w && y > v.y + n.y && y < v.y + n.y + n.h) return { b, part: 'note', i: j }; }
   }
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.lineWidth = 14 / cam.k;
@@ -988,10 +1063,19 @@ canvas.addEventListener('pointermove', e => {
     grab.moved = true; goal = null; hover = null;
     if (grab.b) { grab.set = new Set(shownUnder(grab.b)); grab.from = [...grab.set].map(b => [b.v, b.v.x, b.v.y]); stage.style.cursor = 'grabbing'; } else { auto = false; stage.style.cursor = 'grabbing'; }
   }
-  if (grab.b) { for (const [v, x, y] of grab.from) { v.x = x + dx / cam.k; v.y = y + dy / cam.k; } grab.drop = dropFor(grab.b, p.x, p.y); }
-  else { cam.x = grab.cx + dx; cam.y = grab.cy + dy; }
-  draw(!grab.b);
+  if (grab.b) { carry(e); atEdge(e); } else { cam.x = grab.cx + dx; cam.y = grab.cy + dy; draw(true); }
 });
+function carry(e){                                      // what is dragged follows the pointer
+  const p = toMap(e), dx = (e.clientX - grab.x) / cam.k, dy = (e.clientY - grab.y) / cam.k;
+  for (const [v, x, y] of grab.from) { v.x = x + dx; v.y = y + dy; }
+  grab.drop = dropFor(grab.b, p.x, p.y); draw();
+}
+let edging = 0;
+function atEdge(e){                                     // held near the edge of the window: the view moves along
+  cancelAnimationFrame(edging);
+  const r = canvas.getBoundingClientRect(), pull = (x, size) => x < 28 ? Math.min(12, (28 - x) / 2.5) : x > size - 28 ? -Math.min(12, (x - size + 28) / 2.5) : 0, dx = pull(e.clientX - r.left, W), dy = pull(e.clientY - r.top, H);
+  if (dx || dy) edging = requestAnimationFrame(() => { if (!grab || !grab.set) return; auto = false; cam.x += dx; cam.y += dy; grab.x += dx; grab.y += dy; carry(e); atEdge(e); });
+}
 function follow(url){                                   // Ctrl+click on a link: a web page, or another file next to this one (opens as a tab)
   if (/^(https?|mailto):/i.test(url)) open(url, '_blank');
   else if (shell && /\.(md|markdown|txt)(#.*)?$/i.test(url)) shell.openPath(/^([a-z]:|[\\/])/i.test(url) ? url : meta.path.replace(/[^\\/]*$/, '') + decodeURI(url.replace(/#.*$/, '')));
@@ -1020,12 +1104,22 @@ canvas.addEventListener('pointercancel', release);
 canvas.addEventListener('dblclick', e => {
   const p = toMap(e), h = pick(p.x, p.y);
   if (h && h.b && h.part === 'bubble') startEdit(h.b.id);
+  else if (!h && map.root.columns && spotIn(p)) return;
   else if (!h) newBubble(1, map.root.kids.length, { at: [Math.round(p.x / 10) * 10, Math.round(p.y / 10) * 10], loose: true });     // a thought that has no place yet
 });
+
+function spotIn({ x, y }){                              // a double-click where the next bubble of a column, or the next column, would come
+  const c = board.cols.find(c => x > c.l && x < c.r && y > c.b - 6 && y < c.b + 80), mains = map.root.kids.filter(c => !c.free && !c.at);
+  if (c) childOf(c.head.id);
+  else if (x > board.r && x < board.r + GAP_COL + COLUMN && y > board.top - 12 && y < Math.max(board.heads, board.top + 38) + 12) newBubble(1, mains.length ? map.root.kids.indexOf(mains.at(-1)) + 1 : 0);
+  else return false;
+  return true;
+}
 
 // Where a dragged bubble would land. On another bubble: the middle hangs it under that one, the top or
 // bottom edge puts it before or after it. Near its own row: somewhere else in the row. Otherwise: just there.
 function dropFor(b, px, py){
+  if (map.root.columns) return dropInColumns(b, px, py);
   const v = b.v, mx = v.x + v.pw / 2, my = v.y + v.ph / 2;
   for (let i = shown.length - 1; i >= 0; i--) {
     const o = shown[i], w = o.v;
@@ -1044,6 +1138,28 @@ function dropFor(b, px, py){
   const c = col.find(c => my < midY(c));
   return c ? between(p, row, row.indexOf(c), side, dir, false) : between(p, row, row.indexOf(col.at(-1)) + 1, side, dir, true);
 }
+// In columns a main branch changes places in the row. Anything else goes between two bubbles of a column (how far to the right you
+// hold it decides how deep), between two main branches, or onto a bubble. Outside the columns it is put aside, as a loose bubble.
+function dropInColumns(b, px, py){
+  const { cols, top, heads, bottom, r } = board, reach = 60 / Math.min(1, cam.k), rest = cols.filter(c => c.head !== b);
+  if (px < -reach || px > r + reach || py < top - reach || py > bottom + reach) return { kind: 'free' };
+  const over = rest.find(c => px > c.l + (c.r - c.l) * .15 && px < c.r - (c.r - c.l) * .15);
+  if ((b.depth === 1 && !b.free && b.kids.length) || !rest.length || (py < heads && !over)) {
+    let i = rest.findIndex(c => px < (c.l + c.r) / 2); if (i < 0) i = rest.length;
+    const next = rest[i], prev = rest[i - 1];
+    return { kind: 'order', pid: 1, next: next ? next.head.id : 0, prev: prev ? prev.head.id : 0, side: '', x: next ? next.l - GAP_COL / 2 : prev ? prev.r + GAP_COL / 2 : 0, y: top, tall: bottom - top };
+  }
+  if (py < heads) return { kind: 'under', to: over.head };
+  const col = rest.reduce((a, c) => Math.abs(px - (c.l + c.r) / 2) < Math.abs(px - (a.l + a.r) / 2) ? c : a);        // the nearest column
+  const down = x => x.folded ? [] : x.kids.filter(c => !c.at && !c.draft && !grab.set.has(c)).flatMap(c => [c, ...down(c)]), rows = [col.head, ...down(col.head)];
+  const on = rows.find(({ v }) => px > v.tx && px < v.tx + v.pw && py > v.ty + v.ph * .3 && py < v.ty + v.ph * .7); if (on) return { kind: 'under', to: on };
+  let i = rows.findIndex(({ v }) => py < v.ty + v.ph / 2); i = i < 0 ? rows.length : Math.max(1, i);
+  const prev = rows[i - 1], next = rows[i], depth = clamp(Math.round((b.v.x - col.l) / INDENT) + 2, next ? next.depth : 2, prev.depth + !prev.folded);
+  if (depth < 2) return { kind: 'under', to: prev };     // a folded column
+  let after = prev; while (after.depth > depth) after = after.parent;
+  const p = after.depth < depth ? after : after.parent, row = rowOf(p, b, ''), then = row[p === after ? 0 : row.indexOf(after) + 1], x = col.l + INDENT * (depth - 2), end = prev.v.ty + prev.v.h;
+  return { kind: 'order', pid: p.id, next: then ? then.id : 0, prev: p === after ? 0 : after.id, side: '', dir: 1, x, y: next ? (end + next.v.ty) / 2 : end + 6, wide: col.r - x };
+}
 const faceOf = (c, dir) => (dir > 0 ? c.v.tx : c.v.tx + c.v.pw) - (c.shift ? c.shift[0] : 0);
 const rowOf = (p, not, side) => p.kids.filter(c => c !== not && !c.at && !c.free && !c.draft && (p.id !== 1 || c.where === side));     // the bubbles the app places under p, on one side
 function between(p, row, i, side, dir, after){          // the spot before number i of a row; `after`: shown right under the previous one
@@ -1053,11 +1169,12 @@ function between(p, row, i, side, dir, after){          // the spot before numbe
   return { kind: 'order', pid: p.id, next: next ? next.id : 0, prev: prev ? prev.id : 0, side: p.id === 1 ? side : '', dir, x, y };
 }
 function dropGrab(done){
-  const { b, drop } = grab, id = b.id; grab = null;
+  const { b, drop } = grab, id = b.id, cols = map.root.columns; grab = null; cancelAnimationFrame(edging);
   if (!done || !drop) { refresh(); return; }
   if (drop.kind === 'under') hangUnder(id, drop.to.id);
   else if (drop.kind === 'free') {
-    const p = b.parent, x = Math.round((b.v.x + b.v.pw / 2 - midX(p)) / 10) * 10, y = Math.round((b.v.y + b.v.ph / 2 - midY(p)) / 10) * 10;
+    const p = b.parent, x = Math.round((b.v.x + b.v.pw / 2 - homeX(p)) / 10) * 10, y = Math.round((b.v.y + b.v.ph / 2 - homeY(p)) / 10) * 10;
+    if (cols && !b.free) { detach(id, [b.v.x + b.v.pw / 2, b.v.y + b.v.ph / 2]); return; }
     change(() => { const b = get(id); if (!b) return false; if (b.parent.id === 1 && !b.at && !b.free) freezeSides(); b.at = [x, y]; b.shift = null; b.side = ''; b.dirty = true; });
   } else {
     const row = rowOf(b.parent, null, drop.side), i = row.indexOf(b);
@@ -1065,7 +1182,7 @@ function dropGrab(done){
     change(() => {
       const b = get(id), p = get(drop.pid); if (!b || !p || branch(b).includes(p)) return false;
       if (drop.pid === 1 || b.parent.id === 1) freezeSides(drop.pid === 1 ? null : b);
-      takeOut(b); b.at = b.shift = null; b.loose = false; b.side = b.v.side = drop.side;
+      takeOut(b); b.at = b.shift = null; b.loose = false; if (!cols) b.side = b.v.side = drop.side; else if (drop.pid !== 1) b.side = '';
       const n = p.kids.findIndex(c => c.id === drop.next), q = p.kids.findIndex(c => c.id === drop.prev);
       insert(p, n >= 0 ? n : q >= 0 ? q + 1 : p.kids.length, b);
     });
@@ -1080,12 +1197,12 @@ function hangUnder(id, to){
     insert(p, p.kids.length, b);
   });
 }
-function detach(id){                                    // make it a loose bubble, right where it is
-  const x = Math.round(midX(get(id)) / 10) * 10, y = Math.round(midY(get(id)) / 10) * 10;
+function detach(id, at = map.root.columns ? null : [midX(get(id)), midY(get(id))]){        // make it a loose bubble: here, or parked below the columns
+  if (at) at = at.map(x => Math.round(x / 10) * 10);
   change(() => {
     const b = get(id); if (!b || !b.parent) return false;
     if (b.parent.id === 1) freezeSides(b);
-    takeOut(b); b.at = [x, y]; b.shift = null; b.side = ''; b.loose = true; insert(map.root, map.root.kids.length, b);
+    takeOut(b); b.at = at; b.shift = null; b.side = ''; b.loose = true; insert(map.root, map.root.kids.length, b);
   });
 }
 function connect(from, to){                             // an arrow; a second time takes it away again
@@ -1097,8 +1214,8 @@ for (const [el, what] of [[$('gsize'), 'size'], [$('gwide'), 'width']]) {
   el.addEventListener('pointerdown', e => {
     const b = get(sel); if (!b) return;
     e.preventDefault(); el.setPointerCapture(e.pointerId);
-    const v = b.v, r = canvas.getBoundingClientRect(), left = b.dir < 0, mid = !b.dir || !!b.at;
-    grab = { sizing: true, moved: true, b, x: e.clientX, size: b.size, width: b.width, w: v.pw, times: mid ? 2 : 1, dir: left ? -1 : 1,
+    const v = b.v, r = canvas.getBoundingClientRect(), left = b.dir < 0, t = map.root.columns && b.parent ? b.col : b, mid = !b.dir || !!t.at;        // t: what gets the width; in columns that is the whole column
+    grab = { sizing: true, moved: true, b, t, x: e.clientX, size: b.size, width: t.width, w: t === b ? v.pw : cardWidth(t), times: mid ? 2 : 1, dir: left ? -1 : 1,
              ax: r.left + cam.x + (mid ? v.x + v.pw / 2 : left ? v.x + v.pw : v.x) * cam.k, ay: r.top + cam.y + (v.y + v.ph / 2) * cam.k };
     grab.far = Math.hypot(e.clientX - grab.ax, e.clientY - grab.ay);
   });
@@ -1107,33 +1224,33 @@ for (const [el, what] of [[$('gsize'), 'size'], [$('gwide'), 'width']]) {
     const b = grab.b;
     if (what === 'size') {
       b.size = clamp(Math.round(grab.size * Math.hypot(e.clientX - grab.ax, e.clientY - grab.ay) / Math.max(12, grab.far) * 10) / 10, .5, 6);
-      if (grab.width) b.width = Math.round(clamp(grab.width * b.size / grab.size, 40, 2000) / 10) * 10;
-    } else b.width = Math.round(clamp(grab.w + (e.clientX - grab.x) * grab.dir * grab.times / cam.k, b.v.fs * 3, 2000) / 10) * 10;
+      if (grab.width && !map.root.columns) b.width = Math.round(clamp(grab.width * b.size / grab.size, 40, 2000) / 10) * 10;
+    } else grab.t.width = Math.round(clamp(grab.w + (e.clientX - grab.x) * grab.dir * grab.times / cam.k, map.root.columns ? 120 : b.v.fs * 3, 2000) / 10) * 10;
     refresh({ still: true });
   });
   const end = e => {
     if (!grab || !grab.sizing) return;
-    const { b, size, width } = grab, now = { size: b.size, width: b.width }; grab = null; b.size = size; b.width = width;
-    restyle(b.id, e.type === 'pointerup' ? now : {}, true);
+    const { b, t, size, width } = grab, now = what === 'size' ? { size: b.size, ...(t === b ? { width: b.width } : {}) } : { width: t.width }; grab = null; b.size = size; t.width = width;
+    restyle(what === 'size' ? b.id : t.id, e.type === 'pointerup' ? now : {}, true);
   };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
-  el.addEventListener('dblclick', () => restyle(sel, what === 'size' ? { size: 1 } : { width: 0 }));
+  el.addEventListener('dblclick', () => { const b = get(sel); if (b) what === 'size' ? restyle(sel, { size: 1 }) : restyle(map.root.columns && b.parent ? b.col.id : sel, { width: 0 }); });
   el.addEventListener('mousedown', e => e.preventDefault());
 }
 
 // ================= 7. writing in a bubble =================
 let editing = null;                                     // { id, before }, and for a bubble that is not in the file yet: fresh, draft, parent, index
 function openEditor(b, value, pickAll){
-  const d = Math.min(b.depth, 3), c = skin(b), fs = FS[d] * b.size;
-  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * 1.15 + 'px', background: c.fill, borderColor: c.edge, color: c.ink, caretColor: c.ink,
-    width: b.width ? b.width + 'px' : 'max-content', maxWidth: b.width ? 'none' : fs * (16 + 1.72) + 'px', textAlign: b.depth < 2 ? 'center' : 'left' });
+  const d = Math.min(b.depth, 3), c = skin(b), fs = FS[d] * b.size, width = widthFor(b);
+  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * 1.15 + 'px', background: c.fill || look.bg, borderColor: c.fill ? c.edge : look.faint, color: c.ink, caretColor: c.ink,
+    width: width ? width + 'px' : 'max-content', maxWidth: width ? 'none' : roomFor(b, fs) + fs * 1.72 + 'px', textAlign: b.depth < 2 && c.fill ? 'center' : 'left' });
   ed.textContent = value; ed.hidden = false; refresh(); overlay();
   if (fs * cam.k < 8) { auto = false; lookAt(midX(b), midY(b), 14 / fs); } else reveal([b]);
   ed.focus({ preventScroll: true });
   const s = getSelection(); s.selectAllChildren(ed); if (!pickAll) s.collapseToEnd();
   $('note').hidden = true; hint(); draw();
 }
-function measureEditor(b){ const v = b.v, d = Math.min(b.depth, 3); v.key = null; v.fs = FS[d] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = 0; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight || v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
+function measureEditor(b){ const v = b.v, d = Math.min(b.depth, 3); v.key = null; v.fs = FS[d] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = v.tag = 0; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight || v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
 function startEdit(id, pickAll = false){
   if (editing) commit();
   const b = get(id); if (!b) return;
@@ -1151,7 +1268,7 @@ function newBubble(parent, nth, extra = {}){
 const cleaned = t => t.replace(/\u00a0/g, ' ').replace(/<!--/g, '‹!--').trim().split('\n').map(s => s.trim()).join('<br>');
 function typed(b, s){                                   // options may be typed too: "Lactate {red}"
   const o = readLine(bubble(), s);
-  b.text = o.text; for (const k of ['color', 'star', 'size', 'width', 'check']) if (o[k]) b[k] = o[k];
+  b.text = o.text; for (const k of ['color', 'star', 'size', 'width', 'check', 'columns']) if (o[k]) b[k] = o[k];
   if (o.toNames.length) { const find = finder(all); b.to = [...b.to, ...o.toNames.map(n => find(n) || n)]; b.toNames = []; }
   b.dirty = true;
 }
@@ -1194,7 +1311,7 @@ function restyle(id, values, force){                    // colour, size, width, 
   if (!force && Object.keys(values).every(k => b[k] === values[k])) return;
   change(() => { const b = get(id); if (!b) return false; Object.assign(b, values); b.dirty = true; });
 }
-function resizeBy(id, f){ const b = get(id); if (b) { const size = clamp(Math.round(b.size * f * 10) / 10, .5, 6); restyle(id, { size, ...(b.width ? { width: Math.round(clamp(b.width * size / b.size, 40, 2000) / 10) * 10 } : {}) }); } }
+function resizeBy(id, f){ const b = get(id); if (b) { const size = clamp(Math.round(b.size * f * 10) / 10, .5, 6); restyle(id, { size, ...(b.width && !map.root.columns ? { width: Math.round(clamp(b.width * size / b.size, 40, 2000) / 10) * 10 } : {}) }); } }
 function toggleFold(id){ const b = get(id); if (b && b.kids.length) restyle(id, { folded: !b.folded }); }
 function remove(id){
   const b = get(id); if (!b) return;
@@ -1206,7 +1323,7 @@ function remove(id){
 }
 function moveInRow(id, step){
   const b = get(id); if (!b || !b.parent) return;
-  const row = rowOf(b.parent, null, b.where), other = row[row.indexOf(b) + step]; if (!other || b.at) return;
+  const row = rowOf(b.parent, null, b.where), i = row.indexOf(b), other = row[i + step]; if (i < 0 || !other) return;
   const pid = b.parent.id, oid = other.id;
   change(() => { const b = get(id), p = get(pid), o = get(oid); if (!b || !p || !o) return false; if (pid === 1) freezeSides(); takeOut(b); insert(p, p.kids.indexOf(o) + (step > 0 ? 1 : 0), b); });
 }
@@ -1224,7 +1341,7 @@ function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add(
 const icon = d => `<svg width="15" height="15" viewBox="0 0 14 14" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 function buildTools(){
   const b = get(sel), T = $('tools'); if (!b || editing) return;
-  const now = [b.id, b.color, b.star, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, look.dark].join(); if (T.now === now) return;
+  const now = [b.id, b.color, b.star, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, !!map.root.columns, look.dark].join(); if (T.now === now) return;
   T.now = now; T.replaceChildren();
   const add = (html, title, run, on, cls) => { const x = document.createElement('button'); x.innerHTML = html; x.title = title; x.setAttribute('aria-label', title); if (cls) x.className = cls; if (on !== undefined) x.setAttribute('aria-pressed', on); x.onclick = run; T.append(x); };
   const line = () => T.append(document.createElement('i')), id = b.id;
@@ -1239,8 +1356,8 @@ function buildTools(){
   add(icon('M2.5 11.5l8-8M5 3h6v6'), 'Arrow to another bubble', () => { linking = { from: id }; stage.style.cursor = 'crosshair'; hint(); draw(); });
   add(icon('M2 2.8h10v6.7H7L4 12V9.5H2z'), 'Comment for the AI (Ctrl+M)', () => openNote(id, -1));
   if (b.kids.length && b.parent) add(icon(b.folded ? 'M7 4.2v5.6M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z' : 'M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z'), b.folded ? 'Show what is under it' : 'Hide what is under it', () => toggleFold(id));
-  if (b.at || b.shift) add(icon('M11.5 7A4.5 4.5 0 112.8 5M2.5 2v3.2h3.2'), b.free ? 'Park it below the map' : 'Let the app place it again', () => change(() => { const b = get(id); if (!b) return false; b.at = b.shift = null; b.dirty = true; }));
-  if (b.free) add(icon('M5.8 8.2l2.4-2.4M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5'), 'Connect it to the middle (or drag it onto a bubble)', () => change(() => { const b = get(id); if (!b) return false; if (b.parent.kids.slice(b.parent.kids.indexOf(b) + 1).some(c => !c.free)) freezeSides(); b.loose = false; b.at = b.shift = null; b.dirty = true; }));
+  if (b.at || b.shift) add(icon('M11.5 7A4.5 4.5 0 112.8 5M2.5 2v3.2h3.2'), b.free ? 'Park it below the ' + (map.root.columns ? 'columns' : 'map') : 'Let the app place it again', () => change(() => { const b = get(id); if (!b) return false; b.at = b.shift = null; b.dirty = true; }));
+  if (b.free) add(icon('M5.8 8.2l2.4-2.4M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5'), map.root.columns ? 'Make it a column (or drag it into one)' : 'Connect it to the middle (or drag it onto a bubble)', () => change(() => { const b = get(id); if (!b) return false; if (b.parent.kids.slice(b.parent.kids.indexOf(b) + 1).some(c => !c.free)) freezeSides(); b.loose = false; b.at = b.shift = null; b.dirty = true; }));
   else if (b.parent) add(icon('M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5M4 2v1.6M2 4h1.6M10 12v-1.6M12 10h-1.6'), 'Detach: make it a loose bubble', () => detach(id));
   if (b.parent) add(icon('M2.5 4h9M5.5 4V2.3h3V4M3.7 4l.6 7.7h5.4l.6-7.7'), 'Remove (Delete)', () => remove(id));
 }
@@ -1321,7 +1438,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.target !== sink && e.target !== document.body) return;                               // a button has the focus
   if (picked && (key === 'Delete' || key === 'Backspace')) { e.preventDefault(); $('cut').click(); return; }
-  if (key.startsWith('Arrow')) { e.preventDefault(); if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown')) moveInRow(sel, key === 'ArrowUp' ? -1 : 1); else stepTo(key); return; }
+  if (key.startsWith('Arrow')) { e.preventDefault(); const s = get(sel); if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown' || (map.root.columns && s && s.depth === 1))) moveInRow(sel, key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1); else stepTo(key); return; }
   if (key === 'Tab') { e.preventDefault(); childOf(sel || 1); return; }
   if (!sel) return;
   if (key === 'Enter') { e.preventDefault(); brotherOf(sel); }
@@ -1336,17 +1453,17 @@ document.addEventListener('paste', e => {
 for (const type of ['copy', 'cut']) document.addEventListener(type, e => {
   const b = get(sel); if (editing || !b || (e.target.closest && e.target.closest('#note, #find'))) return;
   e.preventDefault(); const find = finder(all), cutAt = b.indent.length;
-  e.clipboardData.setData('text/plain', branch(b).map(c => compose({ ...c, side: '', at: null, shift: null, mark: c.mark[0] === '#' ? '- ' : c.mark }, t => nameOf(t, find)).slice(cutAt)).join('\n'));
+  e.clipboardData.setData('text/plain', branch(b).map(c => compose({ ...c, side: '', at: null, shift: null, columns: 0, mark: c.mark[0] === '#' ? '- ' : c.mark }, t => nameOf(t, find)).slice(cutAt)).join('\n'));
   if (type === 'cut') remove(sel); else toast('Copied');
 });
 sink.addEventListener('input', () => { const t = sink.value; sink.value = ''; if (t.trim() && !editing) addLines(sel || 1, t); });      // dictation that types without keys
 
 // ================= 10. the header, the app around it, and the start =================
 function hint(){
-  const b = get(sel);
+  const b = get(sel), cols = map && map.root.columns;
   $('hint').textContent = linking ? 'Click the bubble the arrow should point to (Esc: cancel)'
     : editing ? 'Enter: done · Tab: done, and a bubble under it · Shift+Enter: new line · Esc: cancel'
-    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Ctrl+M: comment for the AI' : 'Tab: first bubble · double-click an empty spot: loose bubble')
+    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : cols && b.parent ? `Type to rewrite · Tab: bubble under it · Enter: the next one · drag to move${b.depth > 1 ? ' (more to the right: one level deeper)' : ''}, or out of the columns to put it aside` : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Ctrl+M: comment for the AI' : 'Tab: first bubble · double-click an empty spot: loose bubble')
     : 'Click a bubble, or double-click it to write in it · double-click an empty spot for a loose bubble · scroll to zoom, drag to move';
 }
 function status(){
@@ -1354,7 +1471,7 @@ function status(){
   $('name').textContent = meta.name; $('name').title = meta.path; document.title = meta.name + ' — MD Viewer';
   $('info').textContent = `· ${n.toLocaleString()} bubble${n === 1 ? '' : 's'} · updated ${now}`;
   $('notes').hidden = !c; $('notes').textContent = `✎ ${c} comment${c === 1 ? '' : 's'}`;
-  $('undo').disabled = !undo.length; $('redo').disabled = !redo.length;
+  $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; $('cols').setAttribute('aria-pressed', !!map.root.columns);
   hint();
 }
 document.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });          // buttons do not take the keyboard away from the map
@@ -1362,6 +1479,17 @@ $('undo').onclick = () => travel(undo, redo);
 $('redo').onclick = () => travel(redo, undo);
 $('follow').setAttribute('aria-pressed', store.get('follow', false));
 $('follow').onclick = () => { const on = !store.get('follow', false); store.set('follow', on); $('follow').setAttribute('aria-pressed', on); };
+let wideAs = 1;
+function setLayout(columns){                            // the app places everything afresh; the same as `layout` in mindmap.py
+  if (editing) commit();
+  change(m => {
+    const r = m.root, turn = !!r.columns !== !!columns, mains = r.kids.some(b => !b.loose);
+    for (const b of branch(r)) if ((b.at || b.shift) && (turn || !(b.loose && b.parent === r))) { b.at = b.shift = null; b.dirty = true; }
+    if (columns && !mains) for (const b of r.kids) { b.loose = false; b.dirty = true; }          // only loose bubbles: they are the columns
+    r.columns = columns; r.dirty = true;
+  });
+}
+$('cols').onclick = () => { if (!map) return; const on = map.root.columns; if (on) wideAs = on; const placed = all.some(b => b.at || b.shift); setLayout(on ? 0 : wideAs); if (placed) toast('Everything is placed afresh \u2014 Ctrl+Z brings the old places back'); };
 $('astext').onclick = async () => { await flushSave(); location.href = '?view=text'; };
 $('open').hidden = !shell; $('open').onclick = () => shell && shell.openFiles();
 $('full').onclick = () => { if (shell && shell.toggleFullscreen) shell.toggleFullscreen(); else if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); };

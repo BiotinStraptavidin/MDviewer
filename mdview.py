@@ -1968,6 +1968,20 @@ def make_handler(state, activity, extra=None):
     may answer app-only routes first (return True when it did).
     """
     save_lock = threading.Lock()
+    asked = {}  # map file -> a question from mindmap.py to the page that shows it: how does it look?
+    watched = {}  # map file -> until when we can be sure that a page shows it as a map
+    ask_lock = threading.Lock()
+
+    def ask_page(path, picture):
+        """Let the page that shows this map describe it (and draw it). None when no page answers."""
+        question = {"picture": picture, "answer": None, "done": threading.Event()}
+        with ask_lock:  # one question at a time
+            if time.monotonic() > watched.get(path, 0):
+                return None
+            asked[path] = question
+            question["done"].wait(5)
+            asked.pop(path, None)
+        return question["answer"]
 
     def current_version(path):
         try:
@@ -1978,7 +1992,7 @@ def make_handler(state, activity, extra=None):
 
     def wait_for_change(path, seen, seconds):
         end, version = time.monotonic() + seconds, current_version(path)
-        while time.monotonic() < end:
+        while time.monotonic() < end and not (version == seen and path in asked):
             if version != seen:
                 time.sleep(0.015)  # some programs empty a file before they fill it: wait until it holds still
                 now = current_version(path)
@@ -2085,7 +2099,14 @@ def make_handler(state, activity, extra=None):
                 seen = query.get("v", [""])[0]
                 version = current_version(md_path)
                 if "wait" in query:  # the map asks once and gets its answer the moment the file changes
-                    version = wait_for_change(md_path, seen, min(25, int(query["wait"][0])))
+                    wait = min(25, int(query["wait"][0]))
+                    watched[md_path] = time.monotonic() + wait + 4
+                    version = wait_for_change(md_path, seen, wait)
+                    if md_path in watched:
+                        watched[md_path] = time.monotonic() + 4
+                    question = asked.get(md_path)
+                    if question and version == seen:  # first let the page catch up with the file
+                        return self.send_json({"look": True, "picture": question["picture"]})
                 if version == seen:
                     return self.send(204)
                 if version == "missing":
@@ -2109,6 +2130,25 @@ def make_handler(state, activity, extra=None):
             if extra and extra(self, "POST", urlparse(self.path)):
                 return
             url, rest, md_path = self.target()
+            if url.path == "/__look":  # mindmap.py asks how a map looks
+                try:
+                    want = self.read_json()
+                    key = os.path.normcase(os.path.abspath(want["path"]))
+                except (ValueError, KeyError, TypeError):
+                    return self.send_json({"error": "bad request"}, 400)
+                shown = next((p for p in list(state["tabs"].values()) if os.path.normcase(os.path.abspath(p)) == key), None)
+                answer = ask_page(shown, bool(want.get("picture"))) if shown else None
+                return self.send_json(answer or {"error": "not on screen"}, 200 if answer else 404)
+            if rest == "__looks":  # the page answers
+                question = asked.get(md_path)
+                try:
+                    answer = self.read_json()
+                except ValueError:
+                    answer = None
+                if question and isinstance(answer, dict) and (answer.get("picture") or not question["picture"]):
+                    question["answer"] = answer
+                    question["done"].set()
+                return self.send(204)
             if rest == "__save":
                 activity["poll"] = time.monotonic()
                 if md_path is None:
@@ -2150,6 +2190,7 @@ def make_handler(state, activity, extra=None):
                 return self.send(204)
             if rest == "__bye":
                 activity["bye"] = time.monotonic()
+                watched.pop(md_path, None)
             self.send(204)
 
     return Handler
