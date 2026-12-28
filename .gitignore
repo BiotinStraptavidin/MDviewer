@@ -2,5 +2,6 @@ __pycache__/
 *.log
 # built by build-launcher.bat (the installer builds it when missing)
 MD Viewer.exe
-# your own mind maps
+# your own mind maps, and the pictures you paste in them
 *.map.md
+/images/

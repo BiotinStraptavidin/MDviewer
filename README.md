@@ -12,6 +12,7 @@ The AI edits the `.md` file; the viewer shows the formatted text and updates wit
 - **Notes for the AI**: select words and attach a note; it is saved in the file as `<!-- NOTE FOR AI (about "..."): ... -->`.
 - **Outline sidebar** with the word count of each section.
 - **Mind maps**: a file called `something.map.md` opens as a map that you and the AI change at the same time (see below).
+- **Pictures**: figures in a document or a mind map change by themselves when their file is saved again, and Ctrl+V pastes a screenshot (see below).
 - **Find** (Ctrl+F), word count for the selection, font and text size, light/dark theme, full screen.
 - Works offline: the JavaScript libraries are in `vendor/`.
 
@@ -37,21 +38,31 @@ main branches stand side by side in the order of the file, with everything under
 above, so a storyline or a chapter plan reads like a text: left to right, then down. `columns=300` makes every column 300 wide,
 `width=300` on a main branch only that one.
 
+A bubble can also hold a whole text, such as an abstract: `<br>` starts a new line in it and `**bold**` makes a heading. It is then set
+like a page: normal letters, from the left, in a box (or a column) that gets wider as the text gets longer.
+
+`- ![Survival](figures/km.png) Fewer patients alive on day 28` is a bubble with a picture on top and words under it. Without the words, the
+description stands there.
+
 In the map:
 
 | | |
 |---|---|
-| Double-click a bubble, or select it and type | write in it |
+| Double-click a bubble, or select it and type | write in it (in a long text: where you clicked, or on at the end); Shift+Enter starts a new line |
+| Select a bubble | the top bar shows how many words are in it, or under it; of words you mark while writing, only those |
 | Tab, Enter | new bubble under it, next to it |
 | Double-click an empty spot | loose bubble; it can carry a whole map of its own |
 | Drag | onto a bubble: under it; onto its top or bottom edge: before or after it; to an empty spot: pinned there |
 | Columns | main branches side by side, or around the title again; bubbles you placed by hand go back in line (Ctrl+Z undoes it) |
 | Drag, in columns | a whole column to another place in the row; a bubble between two others (more to the right: one level deeper), or out of the columns to put it aside |
 | Alt+arrows | move the selected bubble up or down, or its column left or right |
-| Handles on the selected bubble | size and width |
-| Toolbar | colour, size, star, arrow, comment for the AI, fold, detach, remove |
+| Ctrl+V | a screenshot or a copied picture: a new bubble under the selected one, or in the bubble you are writing in; lines of text: a bubble for each |
+| Handles on the selected bubble | size and width; a picture grows along |
+| Toolbar | colour, size, star, arrow, comment for the AI, fold, detach, take the picture out, remove |
 | Ctrl+M | comment for the AI |
 | Scroll, drag, Ctrl+0 | zoom, move, show the whole map |
+| Space | zoom in on the selected branch and dim the rest, or fill the window with a picture; Space or Esc goes back |
+| F11 | full screen, for showing it to others: a small map gets larger letters |
 | Ctrl+Z, Ctrl+Y | undo and redo, also of what the AI did |
 | Ctrl+click on a link | opens it; `[Monocytes](monocytes.map.md)` leads to another map |
 
@@ -64,18 +75,38 @@ add T cells: Exhaustion | Apoptosis {star}
 move Monocytes > Innate immunity
 size Neutrophils bigger
 link Glutamine > Neutrophils
+picture Neutrophils: figures/counts.png
 EOF
 ```
 
-One command can act on many bubbles (`color level 2 grey`, `fold all`, `star T cells/*`), and `layout columns` or `layout map` places
-the whole map. While a map is open in the app, `check` tells how large it is and whether anything overlaps, and `snapshot` saves a
-picture of it.
+In a long text, `change Abstract: two centres > three centres` and `append Abstract: One more sentence.` leave the rest as it is, and the
+map marks the new words in green for a while. `words` counts them per branch, `tick` ticks a box.
+
+One command can act on many bubbles (`color level 2 grey`, `fold all`, `star T cells/*`, `color *Ben* green`), and `layout columns` or `layout map` places
+the whole map. `undo 3` takes back the last three calls, unless you changed something in between.
+
+While a map is open in the app, the AI can also use what is on screen: `this` is the bubble you selected (`star this`), `zoom T cells`
+fills the window with one branch and dims the rest, `point Lactate` lights a bubble up for a few seconds, `check` tells how large the
+map is and whether anything overlaps, and `snapshot` saves a picture of it.
 
 How it works: the local server answers a waiting map the moment its file changes, so a change is on screen in well under a tenth
 of a second. The map is drawn on a canvas, and only the part in view, so size is hardly a limit (tried with 10,000 bubbles).
 Every change you make is kept as a small action: when the AI saved in the same moment, the map takes the AI's version and does
-your action again on top of it. The app and `mindmap.py` take turns with the file through a Windows lock. Lines that nobody
+your action again on top of it. When you are writing in a text that the AI changes at the same time, both changes are kept, and
+where they are in the same words, yours. The app and `mindmap.py` take turns with the file through a Windows lock. Lines that nobody
 touched are written back exactly as they were.
+
+## Pictures
+
+`![Survival](figures/km.png)` shows a picture from the folder of the document or below it; a name with spaces goes between `< >`, as in
+`![](<figures/my figure.png>)`. It works the same in a document and in a bubble of a mind map. Png, jpg, gif, webp, svg, bmp and avif can be
+shown; save a tif or a pdf as png first.
+
+When a figure is saved again, from R, Python or Prism for example, the new one is on screen about a second later.
+
+Ctrl+V pastes a screenshot or a copied picture file: in a document at the cursor (in Edit mode), in a mind map as a bubble. It is saved in a
+folder `images` next to the document, never over another file. A copied file that is in the folder of the document already is linked where it
+is. Undo takes the picture out of the text; the file stays in the folder.
 
 ## Requirements
 

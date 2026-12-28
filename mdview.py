@@ -23,9 +23,9 @@ import time
 import webbrowser
 from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlsplit       # not urlparse: that one cuts a file name at a ;
 
-from mindmap import is_map, only_one
+from mindmap import PICTURES, is_map, only_one, picture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR_DIR = os.path.join(HERE, "vendor")
@@ -84,6 +84,69 @@ def vendor_file(name):
         except OSError:
             return None
     return path if os.path.isfile(path) else None
+
+
+def picture_kind(data):
+    """The ending for a picture, told by its first bytes. None: not a picture that the pages can show."""
+    for start, ending in ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"), (b"GIF89a", ".gif")):
+        if data.startswith(start):
+            return ending
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    if data[4:12] in (b"ftypavif", b"ftypavis"):
+        return ".avif"
+    if data[:2] == b"BM" and data[6:10] == bytes(4):
+        return ".bmp"
+    if re.match(rb"(\xef\xbb\xbf)?\s*<(\?xml|!--|!doctype svg|svg)", data[:200], re.I) and b"<svg" in data[:20000]:
+        return ".svg"
+    return None
+
+
+def already_there(folder, name, size, changed):
+    """Where a file with this name, size and time is, in this folder or below it: a picture that is copied in Explorer may be next
+    to the document already, and then it is that file that has to be shown. Looks at the lists of files only, never into them."""
+    end, todo = time.monotonic() + 0.4, [(folder, "")]
+    for here, path in todo:  # the list grows while we walk through it: nearest folders first
+        try:
+            with os.scandir(here) as files:
+                for f in files:
+                    if f.is_dir(follow_symlinks=False):
+                        if f.name[0] not in ".$" and f.name != "node_modules":
+                            todo.append((f.path, path + f.name + "/"))
+                    elif f.name.lower() == name.lower() and f.stat().st_size == size and abs(f.stat().st_mtime * 1000 - changed) < 2000:
+                        return path + f.name
+        except OSError:
+            continue
+        if time.monotonic() > end:
+            break
+    return None
+
+
+def keep_picture(folder, name, ending, data, numbered):
+    """Write a pasted picture to a file of its own; returns its name. Never over another file; the same picture twice is one file."""
+    try:
+        os.mkdir(folder)
+    except FileExistsError:
+        pass
+    for n in range(1, 100000):
+        file = f"{name}-{n}{ending}" if numbered or n > 1 else name + ending
+        full = os.path.join(folder, file)
+        try:
+            f = open(full, "xb")
+        except FileExistsError:
+            if os.path.isfile(full) and os.path.getsize(full) == len(data):
+                with open(full, "rb") as old:
+                    if old.read() == data:
+                        return file
+            continue
+        try:
+            with f:
+                f.write(data)
+        except OSError:  # the disk is full
+            os.remove(full)
+            raise
+        return file
+    raise OSError("too many pictures")
 
 
 HTML = r"""<!doctype html>
@@ -148,6 +211,8 @@ main{position:relative;max-width:840px;margin:0 auto;padding:28px 24px 45vh 80px
 @keyframes blink{50%{opacity:0}}
 .bar{position:absolute;left:62px;width:3px;border-radius:2px;background:var(--chg)}
 .changed{animation:flash 2.4s ease-out}
+#doc img.fresh{animation:ring 2.4s ease-out}
+@keyframes ring{from{box-shadow:0 0 0 5px var(--chg)} to{box-shadow:0 0 0 5px transparent}}
 @keyframes flash{from{background:var(--flash)}to{background:transparent}}
 .missing{color:var(--muted);font-style:italic}
 
@@ -444,12 +509,91 @@ if (window.markdownit) {
   };
 }
 
+// ---------- pictures ----------
+// The version of a picture is part of its address: the page loads it again when its file was saved again, and only then, so nothing
+// flickers while you type. The server tells once a second which versions there are now.
+const BASE = location.pathname.replace(/[^/]*$/, ''), pics = new Map();      // path in the address -> { v: the version on screen, seen, asked, tries, gone }
+function framePictures(root){                            // gives every picture its version; true when there are new ones to ask about
+  let fresh = false;
+  for (const img of root.querySelectorAll('img[src]:not([data-pic])')) {
+    const raw = img.getAttribute('src'); let u; try { u = new URL(raw, location.href); } catch { continue; }
+    if (u.origin !== location.origin || !u.pathname.startsWith(BASE) || u.pathname === BASE) continue;          // on the web, or not in the folder of the document
+    const path = u.pathname.slice(BASE.length), p = pics.get(path) || {};
+    Object.assign(img.dataset, { pic: path, raw, tail: u.hash });
+    if (p.v) img.setAttribute('src', addressOf(img, p.v)); else { img.removeAttribute('src'); pics.set(path, { v: '', seen: '', asked: '', tries: 0, gone: 0 }); fresh = true; }
+  }
+  return fresh;
+}
+const isThere = v => v && v !== 'missing' && v !== 'outside';
+const addressOf = (img, v) => isThere(v) ? img.dataset.pic + '?v=' + encodeURIComponent(v) + img.dataset.tail : img.dataset.raw;
+let picTimer = 0, askingPics = false, askAgain = false;
+async function checkPictures(){
+  clearTimeout(picTimer); picTimer = setTimeout(checkPictures, 1000);
+  const imgs = [...doc.querySelectorAll('img[data-pic]')], paths = [...new Set(imgs.map(i => i.dataset.pic))];
+  if (askingPics) { askAgain = true; return; }
+  if (!paths.length || ((document.hidden || !main.clientWidth) && paths.every(p => pics.get(p).v))) return;             // out of view: later
+  let soon = askAgain = false; askingPics = true;
+  try {
+    const r = await fetch('__images', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }), { versions } = await r.json();
+    paths.forEach((path, i) => { if (newVersion(path, versions[i])) soon = true; });
+  } catch { for (const i of imgs) if (!i.hasAttribute('src')) i.setAttribute('src', i.dataset.raw); }
+  askingPics = false;
+  if (soon || askAgain) { clearTimeout(picTimer); picTimer = setTimeout(checkPictures, askAgain ? 0 : 250); }
+}
+function newVersion(path, now){                          // true: look again in a moment
+  const p = pics.get(path); if (now === p.v || now === p.asked) { p.seen = now; p.gone = 0; return false; }
+  if (!isThere(now)) {
+    if (isThere(p.v) && performance.now() - (p.gone = p.gone || performance.now()) < 3000) return true;       // some programs take the old file away before they write the new one
+    p.v = now; setPictures(path, false); return false;
+  }
+  p.gone = 0;
+  if (!p.v) { p.v = now; setPictures(path, false); return false; }
+  if (p.seen !== now) { p.seen = now; return true; }     // it may still be written: wait until it holds still
+  const img = new Image(); p.asked = now;                // the old one stays until the new one is there
+  img.onload = () => { if (p.asked === now) { p.asked = ''; p.tries = 0; p.v = now; setPictures(path, true); } };
+  img.onerror = () => { if (p.asked === now) { p.asked = ''; if (++p.tries > 2) { p.tries = 0; p.v = now; setPictures(path, true); } } };
+  img.src = path + '?v=' + encodeURIComponent(now);
+  return false;
+}
+function setPictures(path, flash){
+  const on = [...doc.querySelectorAll('img[data-pic]')].filter(i => i.dataset.pic === path);
+  for (const i of on) { i.setAttribute('src', addressOf(i, pics.get(path).v)); if (flash) { i.classList.remove('fresh'); void i.offsetWidth; i.classList.add('fresh'); } }
+  if (flash) changedBlocks = on.map(i => i.closest(LEAF)).filter(Boolean);
+  relayout();
+}
+// A pasted picture becomes a file next to the document, in the folder images; one that is there already is only linked.
+async function keepPicture(file){                        // what the server made of it, or { error }: why not
+  const named = !(file.name === 'image.png' && Date.now() - file.lastModified < 5000);                       // a screenshot has no name of its own
+  if (!/^image\/(png|jpeg|gif|webp|svg\+xml|bmp|avif)$/.test(file.type)) return { error: file.name + (/^image\//.test(file.type) ? ' cannot be shown: save it as .png first' : ' is not a picture') };
+  if (file.size > 50e6) return { error: 'This picture is larger than 50 MB' };
+  try {
+    const r = await fetch('__paste' + (named ? `?name=${encodeURIComponent(file.name)}&time=${file.lastModified}` : ''), { method: 'POST', headers: { 'Content-Type': file.type }, body: file }), d = await r.json();
+    return r.status === 200 ? d : { error: 'The picture could not be saved: ' + d.error };
+  } catch { return { error: 'The picture could not be saved' }; }
+}
+const told = list => {                                  // what became of what was pasted, in one line
+  const row = (what, on) => on.length ? what + on.map(d => d.path).join(', ') : '', good = list.filter(d => !d.error);
+  return [row('Saved as ', good.filter(d => d.new)), row('Linked to ', good.filter(d => !d.new)), ...new Set(list.filter(d => d.error).map(d => d.error))].filter(Boolean).join(' · ');
+};
+document.addEventListener('paste', async e => {          // before the editor sees it; text is for the editor, also when there is a picture with it (Excel, Word)
+  const c = e.clipboardData, files = c ? [...c.files] : [], at = e.target.closest ? e.target : document.body;
+  if (!files.length || c.getData('text/plain').trim() || (at.closest('input, textarea') && !at.closest('.CodeMirror'))) return;
+  e.preventDefault(); e.stopPropagation();
+  if (!editing || !cm) { toast('Press Edit first, then paste the picture where you want it', 4000); return; }
+  const from = cm.setBookmark(cm.getCursor('from')), to = cm.setBookmark(cm.getCursor('to')), all = [];
+  for (const f of files) all.push(await keepPicture(f));
+  const got = all.filter(d => !d.error), a = from.find() || cm.getCursor(), b = to.find() || a; from.clear(); to.clear();
+  toast(told(all), got.length < all.length ? 5000 : 3000); if (!got.length) return;
+  cm.replaceRange(got.map(d => d.code).join(' '), a, b, 'paste'); cm.focus(); pastedAt = performance.now();
+}, true);
+
 // ---------- change detection ----------
 const LEAF = 'p,h1,h2,h3,h4,h5,h6,pre,hr,tr,li,dt,dd,aside';
+const picsIn = el => el.tagName === 'IMG' ? '|' + (el.dataset.raw || el.getAttribute('src')) : el.getElementsByTagName ? [...el.getElementsByTagName('img')].map(picsIn).join('') : '';        // which pictures: another one is a change too
 function ownText(el){
-  if (el.tagName !== 'LI') return el.tagName + '|' + el.textContent;
+  if (el.tagName !== 'LI') return el.tagName + '|' + el.textContent + picsIn(el);
   let s = 'LI|';
-  for (const n of el.childNodes) if (!(n.tagName === 'UL' || n.tagName === 'OL')) s += n.textContent;
+  for (const n of el.childNodes) if (!(n.tagName === 'UL' || n.tagName === 'OL')) s += n.textContent + picsIn(n);
   return s;
 }
 function isLeaf(el){ return !(el.tagName === 'LI' && el.firstElementChild && el.firstElementChild.tagName === 'P'); }
@@ -483,7 +627,9 @@ function render(data, quiet){
   text = data.text;
 
   // rendered view
-  if (md) doc.innerHTML = md.render(text);
+  const html = md ? md.render(text) : ''; let fresh = false;
+  if (/<img\b/i.test(html)) { const t = document.createElement('template'); t.innerHTML = html; fresh = framePictures(t.content); doc.replaceChildren(t.content); }        // the pictures get their version before they are loaded
+  else if (md) doc.innerHTML = html;
   else doc.innerHTML = '<p class="missing">Markdown renderer could not load (offline?). Showing source.</p>';
   const blocks = [...doc.querySelectorAll(LEAF)].filter(isLeaf);
   const sigs = blocks.map(ownText);
@@ -512,6 +658,7 @@ function render(data, quiet){
   src.replaceChildren(frag);
 
   applyReview();
+  if (framePictures(doc) || fresh) checkPictures();      // review mode puts back what was removed, pictures too
   buildOutline();
   const noteEls = [...doc.querySelectorAll('.note')];
   const body = doc.cloneNode(true);                     // the word count leaves out notes and text shown as removed
@@ -761,20 +908,31 @@ const BLOCK_SYNTAX = /^\s*(?:>\s?)*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,9
 // How many rendered characters come before column ch of a source line. The whole
 // line is rendered with a placeholder at the cursor, so **bold**, links etc. that
 // close after the cursor are counted correctly.
+// A picture has no characters: when the cursor is in the code of one or right behind it, pic says which one of the line it is.
+const PICTURE = /!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(?:<[^<>\n]*>|(?:[^\s()<>]|\([^\s()]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
 function visibleBefore(line, ch, lead){
   const skip = line.match(lead)[0].length;
-  if (ch <= skip) return 0;
-  const body = line.slice(skip), at = ch - skip, MARK = '';
-  const i = visibleText(md.renderInline(body.slice(0, at) + MARK + body.slice(at))).indexOf(MARK);
-  return i >= 0 ? i : visibleText(md.renderInline(body.slice(0, at))).length;   // cursor inside a link address etc.
+  if (ch <= skip) return { k: 0, pic: 0 };
+  const body = line.slice(skip), at = ch - skip, MARK = '', marked = at => visibleText(md.renderInline(body.slice(0, at) + MARK + body.slice(at)));
+  if (body.lastIndexOf('![', at - 1) >= 0) {
+    const m = [...body.matchAll(PICTURE)].find(m => m.index < at && at < m.index + m[0].length); marked(m ? m.index + m[0].length : at);
+    const w = document.createTreeWalker(scratch.content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (let x, n = 0, last = 0; (x = w.nextNode()); ) {
+      if (x.tagName === 'IMG') last = ++n;
+      else if (x.nodeType === 3) { const [before, after] = x.data.split(MARK); if (before.trim()) last = 0; if (after !== undefined) { if (last) return { k: 0, pic: last }; break; } }
+    }
+  }
+  const i = marked(at).indexOf(MARK);
+  return { k: i >= 0 ? i : visibleText(md.renderInline(body.slice(0, at))).length, pic: 0 };   // cursor inside a link address etc.
 }
+let caretPic = null, pastedAt = -1e9;                                      // the picture that the cursor is at; when one was pasted
 
 function placeCaret(){
-  caretEl.hidden = true;
+  caretEl.hidden = true; caretPic = null;
   const old = gutter.querySelector('.ln.cur'); if (old) old.classList.remove('cur');
   if (!editing || !cm || mode === 'src' || !md) return;
   const c = cm.getCursor(), L = c.line + 1, prefix = cm.getLine(c.line).slice(0, c.ch);
-  let root = null, start = null, k = 0;
+  let root = null, start = null, k = 0, pic = 0;
 
   for (const code of doc.querySelectorAll('code[data-line]')) {          // inside a code block?
     const first = +code.dataset.line + (code.hasAttribute('data-fence') ? 1 : 0), last = +code.dataset.end;
@@ -789,13 +947,13 @@ function placeCaret(){
     if (lm) {
       root = lm.parentNode.closest('[data-line]:not(.lm)') || doc;
       start = [lm.parentNode, [...lm.parentNode.childNodes].indexOf(lm) + 1];
-      k = visibleBefore(cm.getLine(c.line), c.ch, CONT_LEAD);
+      ({ k, pic } = visibleBefore(cm.getLine(c.line), c.ch, CONT_LEAD));
     } else {
       const hits = [...doc.querySelectorAll(`[data-line="${L}"]`)].filter(el => el.tagName !== 'CODE');
       const el = hits[hits.length - 1];                                  // the innermost block starting here
       if (el) {
         root = el; start = [el, 0];
-        k = el.tagName === 'TR' ? 0 : visibleBefore(cm.getLine(c.line), c.ch, BLOCK_SYNTAX);
+        if (el.tagName !== 'TR') ({ k, pic } = visibleBefore(cm.getLine(c.line), c.ch, BLOCK_SYNTAX));
       }
     }
   }
@@ -820,6 +978,14 @@ function placeCaret(){
   else pos.setStart(start[0], start[1]);
 
   let r = pos.getClientRects()[0] || pos.getBoundingClientRect();
+  for (let n = pos.startContainer, j = pos.startOffset; !(r && r.height) && n.nodeType === 3 && j > 0; j--) {       // a space that is not drawn, before a picture: behind the last letter
+    pos.setStart(n, j - 1); pos.setEnd(n, j); const c = [...pos.getClientRects()].pop(); if (c && c.width && c.height) r = { left: c.right, top: c.top, height: c.height };
+  }
+  if (pic) caretPic = [...root.querySelectorAll('img')].filter(i => !i.closest('.note, .rv-del, .rv-old') && at.comparePoint(i, 0) > 0)[pic - 1] || null;
+  if (caretPic) {                                                           // at its bottom right: that is where the next words come
+    const b = caretPic.getBoundingClientRect(), h = Math.min(parseFloat(getComputedStyle(root).lineHeight) || 24, b.height || 24);
+    r = { left: b.right + 3, top: b.bottom - h, height: h };
+  }
   if (!r || !r.height) {                                                    // e.g. an empty block: use its first line
     const b = root.getBoundingClientRect(), lh = parseFloat(getComputedStyle(root).lineHeight) || 24;
     r = { left: b.left, top: b.top, height: Math.min(lh, b.height || lh) };
@@ -855,7 +1021,7 @@ function syncPreview(){
   if (!editing || !cm || mode === 'src') return;
   if (!caretEl.hidden) {
     const v = $('view').getBoundingClientRect(), r = caretEl.getBoundingClientRect();
-    if (r.top < v.top + 30 || r.bottom > v.bottom - 30) $('view').scrollTop += r.top - (v.top + v.height / 2);
+    if (r.top < v.top + 30 || r.bottom > v.bottom - 30) $('view').scrollTop += caretPic && r.top > v.top ? r.bottom - v.bottom + 60 : r.top - (v.top + v.height / 2);       // of a picture as much as possible
     return;
   }
   const line = cm.getCursor().line + 1;
@@ -1262,7 +1428,8 @@ function ownTextNodes(el){
   return out;
 }
 function leafText(el){ return ownTextNodes(el).map(n => n.data).join(''); }
-const leafKey = el => el.tagName + '|' + leafText(el).replace(/\s+/g, ' ').trim();
+const leafPics = el => [...el.getElementsByTagName('img')].filter(i => el.tagName !== 'LI' || i.closest('li') === el).map(picsIn).join('');
+const leafKey = el => el.tagName + '|' + leafText(el).replace(/\s+/g, ' ').trim() + leafPics(el);
 const reviewLeaves = root => [...root.querySelectorAll(LEAF)].filter(el => isLeaf(el) && el.tagName !== 'ASIDE' && !el.closest('.note'));
 function ownRect(el){
   const sub = el.tagName === 'LI' && el.querySelector(':scope > ul, :scope > ol');
@@ -1355,7 +1522,7 @@ function startsOf(nodes){ const out = []; let acc = 0; for (const n of nodes) { 
 // A block that was edited: removed words go in as red <del>, added words are collected in `ins`.
 function inlineDiff(o, el, ins){
   const before = ownTextNodes(el), a = leafText(o).match(TOKEN) || [], b = before.map(n => n.data).join('').match(TOKEN) || [];
-  if (!before.length || a.length * b.length > 4e6) return false;
+  if (!before.length || a.length * b.length > 4e6 || leafPics(o) !== leafPics(el)) return false;         // another picture: the old and the new one are both shown
   const key = t => /^\s/.test(t) ? ' ' : t;             // any white space counts as the same
   const ops = lcsDiff(a.map(key), b.map(key));
   // A space between two changed words is taken along, so a rewritten phrase reads as one change.
@@ -1810,7 +1977,7 @@ $('findcase').onclick = () => {
 };
 
 // ---------- UI ----------
-function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1300); }
+function toast(msg, ms = 1300){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), ms); }
 function copyLine(line, end){
   const s = end > line ? `lines ${line}–${end}` : `line ${line}`;
   (navigator.clipboard ? navigator.clipboard.writeText(s) : Promise.reject()).then(() => toast(`Copied “${s}”`), () => toast(s));
@@ -1870,7 +2037,7 @@ $('asmap').onclick = async () => { await flushSave(); location.href = location.p
 
 // Hooks the tab shell calls.
 window.flushSave = async () => { if (cm && dirty && !conflict) await saveNow(); };
-window.onTabShown = () => { if (cm) cm.refresh(); relayout(); };
+window.onTabShown = () => { if (cm) cm.refresh(); relayout(); checkPictures(); };
 window.onSetting = (k, v) => {
   SETTINGS[k] = v;
   if (k === 'theme') { theme = v; applyTheme(); }
@@ -1929,10 +2096,11 @@ const relayout = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(
 new ResizeObserver(relayout).observe(doc);
 // The sidebar and "jump to heading" need to know how tall the sticky top rows are.
 new ResizeObserver(setTopHeight).observe($('top'));
-doc.addEventListener('load', relayout, true);   // images
+doc.addEventListener('load', e => { relayout(); if (editing && e.target === caretPic && performance.now() - pastedAt < 4000) { placeCaret(); syncPreview(); } }, true);   // images; one that you just pasted comes in view
 if (document.fonts) document.fonts.ready.then(relayout);
 
-applyFont(); applyMode(); buildOutline(); poll();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkPictures(); });
+applyFont(); applyMode(); buildOutline(); poll(); checkPictures();
 if (store.get('editing', false)) setEditing(true);
 </script>
 </body>
@@ -1958,6 +2126,7 @@ def pick_file():
 
 
 TAB_PATH = re.compile(r"^/t/([^/]+)/(.*)$")
+LARGEST = 50_000_000  # bytes, of a picture that is pasted
 
 
 def make_handler(state, activity, extra=None):
@@ -1968,13 +2137,13 @@ def make_handler(state, activity, extra=None):
     may answer app-only routes first (return True when it did).
     """
     save_lock = threading.Lock()
-    asked = {}  # map file -> a question from mindmap.py to the page that shows it: how does it look?
+    asked = {}  # map file -> a question from mindmap.py to the page that shows it: how does it look, what is selected, zoom in on this
     watched = {}  # map file -> until when we can be sure that a page shows it as a map
     ask_lock = threading.Lock()
 
-    def ask_page(path, picture):
-        """Let the page that shows this map describe it (and draw it). None when no page answers."""
-        question = {"picture": picture, "answer": None, "done": threading.Event()}
+    def ask_page(path, want):
+        """Let the page that shows this map answer a question. None when no page answers."""
+        question = {"want": want, "answer": None, "done": threading.Event()}
         with ask_lock:  # one question at a time
             if time.monotonic() > watched.get(path, 0):
                 return None
@@ -2015,6 +2184,20 @@ def make_handler(state, activity, extra=None):
                     raise
                 time.sleep(0.01)
 
+    def next_to(md_path, rest):
+        """The full path of a file in the folder of the document or below it. None for anything outside it."""
+        folder = os.path.realpath(os.path.dirname(md_path))
+        try:
+            full = os.path.realpath(os.path.join(folder, rest))
+        except (OSError, ValueError):
+            return None
+        return full if full.startswith(os.path.join(folder, "")) else None
+
+    def picture_version(md_path, path):
+        """What the page compares to see that a picture was saved again."""
+        full = next_to(md_path, unquote(path)) if isinstance(path, str) else None
+        return "outside" if not full else current_version(full) if os.path.isfile(full) else "missing"
+
     def read_text(path):
         return patiently(path, "rb").decode("utf-8-sig", errors="replace")
 
@@ -2035,11 +2218,11 @@ def make_handler(state, activity, extra=None):
         def log_message(self, *args):
             pass
 
-        def send(self, code, body=b"", ctype="text/plain; charset=utf-8"):
+        def send(self, code, body=b"", ctype="text/plain; charset=utf-8", keep=False):
             try:
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", "private, max-age=31536000, immutable" if keep else "no-store")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if body:
@@ -2055,13 +2238,13 @@ def make_handler(state, activity, extra=None):
 
         def target(self):
             """(url, path inside the tab, file of that tab or None)"""
-            url = urlparse(self.path)
+            url = urlsplit(self.path)
             m = TAB_PATH.match(unquote(url.path))
             tab, rest = (m.group(1), m.group(2)) if m else (state.get("default"), unquote(url.path).lstrip("/"))
             return url, rest, state["tabs"].get(tab)
 
         def do_GET(self):
-            if extra and extra(self, "GET", urlparse(self.path)):
+            if extra and extra(self, "GET", urlsplit(self.path)):
                 return
             url, rest, md_path = self.target()
 
@@ -2106,7 +2289,7 @@ def make_handler(state, activity, extra=None):
                         watched[md_path] = time.monotonic() + 4
                     question = asked.get(md_path)
                     if question and version == seen:  # first let the page catch up with the file
-                        return self.send_json({"look": True, "picture": question["picture"]})
+                        return self.send_json({**question["want"], "look": True})
                 if version == seen:
                     return self.send(204)
                 if version == "missing":
@@ -2118,26 +2301,30 @@ def make_handler(state, activity, extra=None):
                 return self.send_json({"v": version, "text": text, "name": name, "path": md_path})
 
             # Anything else: serve files next to the Markdown file (images etc.).
-            md_dir = os.path.realpath(os.path.dirname(md_path))
-            full = os.path.realpath(os.path.join(md_dir, rest))
-            if not full.startswith(md_dir + os.sep) or not os.path.isfile(full):
+            full = next_to(md_path, rest)
+            if not full or not os.path.isfile(full):
                 return self.send(404, b"not found")
-            with open(full, "rb") as f:
-                body = f.read()
-            return self.send(200, body, mimetypes.guess_type(full)[0] or "application/octet-stream")
+            version = current_version(full)
+            try:
+                body = patiently(full, "rb")
+            except OSError:
+                return self.send(503, b"in use by another program")
+            kind = PICTURES.get(os.path.splitext(full)[1].lower()) or mimetypes.guess_type(full)[0] or "application/octet-stream"
+            # with its version in the address a picture never changes, so the page has to load it only once
+            self.send(200, body, kind, keep=parse_qs(url.query).get("v") == [version] == [current_version(full)])
 
         def do_POST(self):
-            if extra and extra(self, "POST", urlparse(self.path)):
+            if extra and extra(self, "POST", urlsplit(self.path)):
                 return
             url, rest, md_path = self.target()
-            if url.path == "/__look":  # mindmap.py asks how a map looks
+            if url.path == "/__look":  # mindmap.py asks the page something
                 try:
                     want = self.read_json()
-                    key = os.path.normcase(os.path.abspath(want["path"]))
+                    key = os.path.normcase(os.path.abspath(want.pop("path")))
                 except (ValueError, KeyError, TypeError):
                     return self.send_json({"error": "bad request"}, 400)
                 shown = next((p for p in list(state["tabs"].values()) if os.path.normcase(os.path.abspath(p)) == key), None)
-                answer = ask_page(shown, bool(want.get("picture"))) if shown else None
+                answer = ask_page(shown, {"picture": False, **want}) if shown else None
                 return self.send_json(answer or {"error": "not on screen"}, 200 if answer else 404)
             if rest == "__looks":  # the page answers
                 question = asked.get(md_path)
@@ -2145,10 +2332,41 @@ def make_handler(state, activity, extra=None):
                     answer = self.read_json()
                 except ValueError:
                     answer = None
-                if question and isinstance(answer, dict) and (answer.get("picture") or not question["picture"]):
+                if question and isinstance(answer, dict) and (answer.get("picture") or not question["want"]["picture"]):
                     question["answer"] = answer
                     question["done"].set()
                 return self.send(204)
+            if rest == "__images":  # the page asks once a second whether its pictures were saved again
+                try:
+                    paths = self.read_json()["paths"][:5000]
+                except (ValueError, KeyError, TypeError):
+                    return self.send_json({"error": "bad request"}, 400)
+                return self.send_json({"versions": [picture_version(md_path, p) if md_path else "missing" for p in paths]})
+            if rest == "__paste":  # a picture from the clipboard becomes a file next to the document
+                host, size = self.headers.get("Host") or "", int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(size) if 0 < size <= LARGEST else b""  # also when it is refused: with the rest still on its way, the answer would get lost
+                if self.headers.get("Origin") != "http://" + host or not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?", host) or not (self.headers.get("Content-Type") or "").startswith("image/"):
+                    return self.send_json({"error": "not allowed"}, 403)  # only our own pages may write files
+                if md_path is None:
+                    return self.send_json({"error": "this file is no longer open"}, 404)
+                if not 0 < size <= LARGEST:
+                    return self.send_json({"error": f"larger than {LARGEST // 1_000_000} MB"}, 413)
+                query, ending = parse_qs(url.query), picture_kind(data)
+                name = os.path.basename(query.get("name", [""])[0].replace("\\", "/"))  # a screenshot has no name
+                if not ending or len(data) != size:
+                    return self.send_json({"error": "this is not a picture that can be shown"}, 415)
+                folder = os.path.realpath(os.path.dirname(md_path))
+                try:
+                    path = there = already_there(folder, name, size, float(query.get("time", ["0"])[0])) if name else None
+                    if not path or os.path.splitext(path)[1].lower() not in PICTURES:  # .jfif is a jpg that a page cannot name
+                        there = None
+                        own = os.path.splitext(name)[0] if name else re.sub(r"(\.map)?\.[^.]+$", "", os.path.basename(md_path), flags=re.I)
+                        own = re.sub(r"[^\w.-]+", "-", own).strip("-.")[:60] or "picture"
+                        path = "images/" + keep_picture(os.path.join(folder, "images"), own, ending, data, numbered=not name)
+                    version = current_version(os.path.join(folder, path))
+                except (OSError, ValueError) as e:
+                    return self.send_json({"error": getattr(e, "strerror", None) or str(e)}, 500)
+                return self.send_json({"path": path, "code": picture(path.replace("%", "%25").replace("#", "%23")), "v": version, "new": not there})
             if rest == "__save":
                 activity["poll"] = time.monotonic()
                 if md_path is None:
@@ -2166,7 +2384,7 @@ def make_handler(state, activity, extra=None):
                     try:
                         write_text(md_path, text)
                     except OSError as e:
-                        return self.send_json({"error": str(e)}, 500)
+                        return self.send_json({"error": getattr(e, "strerror", None) or str(e)}, 500)
                     return self.send_json({"v": current_version(md_path)})
             if rest == "__base":
                 if md_path is None:
@@ -2179,7 +2397,7 @@ def make_handler(state, activity, extra=None):
                         f.write(text.encode("utf-8"))
                     return self.send_json({"time": int(os.path.getmtime(cp) * 1000)})
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
-                    return self.send_json({"error": str(e)}, 500)
+                    return self.send_json({"error": getattr(e, "strerror", None) or str(e)}, 500)
             if rest == "__settings":
                 try:
                     changes = self.read_json()

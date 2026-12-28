@@ -75,7 +75,7 @@ header button svg{display:block;margin:3px 0}
 #mini{right:14px;bottom:56px;width:176px;height:112px;box-shadow:none;cursor:pointer;touch-action:none}
 #hint{position:absolute;left:16px;bottom:16px;z-index:2;color:var(--muted);font-size:12px;pointer-events:none;max-width:calc(100% - 260px)}
 #gone{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-style:italic;pointer-events:none}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:9;background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);z-index:9;background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:.93}
 @media (max-width:760px){ header .info,header .save,#hint,#mini{display:none} header{padding:7px 8px;gap:6px;overflow-x:auto} }
 </style>
@@ -85,6 +85,7 @@ header button svg{display:block;margin:3px 0}
   <span class="dot" id="dot" title="Watching for changes"></span>
   <span class="name" id="name">…</span>
   <span class="info" id="info"></span>
+  <span class="info" id="count" title="Words in what is selected: a few words of a text, a bubble, or everything under it"></span>
   <span class="save" id="save"></span>
   <span class="spacer"></span>
   <button id="notes" title="Go to the next comment for the AI" hidden></button>
@@ -151,8 +152,27 @@ const BULLET = /^(\s*)([-*+]|\d{1,3}[.)])(?:\s+([\s\S]*))?$/, RULE = /^\s*([-*_]
 const bubble = p => Object.assign({ id: 0, text: '', mark: '- ', indent: '', kids: [], parent: null, color: '', star: false, size: 1, width: 0,
   at: null, shift: null, side: '', folded: false, loose: false, columns: 0, to: [], toNames: [], check: null, notes: [], extra: '', head: 0,
   raw: '', src: null, after: [], dirty: false, draft: false, v: null }, p);
-const plain = t => t.replace(/<br\s*\/?>/gi, ' ').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim();
-const norm = t => plain(t).toLowerCase();
+// ![Survival](figures/km.png) is a picture: a file next to the map. A bubble has its pictures on top and its words under them; without
+// any words the description is what stands there. A picture on the web is not loaded: it stays a link among the words.
+const PICTURE = /!\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+function apart(t){                                      // the text of a bubble in two: its pictures and its words
+  if (!t.includes('![')) return { pics: [], words: t };
+  const pics = [];
+  const s = t.replace(PICTURE, (code, name, a, b) => {
+    const path = (a || b || '').trim(); if (!path || /^[a-z][a-z0-9+.-]+:/i.test(path)) return code;
+    pics.push({ name: name.trim(), path, tail: code.slice(2 + name.length) }); return '\x01';
+  });
+  if (!pics.length) return { pics, words: t };
+  return { pics, words: s.replace(/\[\s*\x01\s*\]\([^()\s]*\)/g, '\x01').replace(/(?:\s|<br\s*\/?>)*\x01(?:\s|\x01|<br\s*\/?>)*/gi, m => /<br/i.test(m) ? '<br>' : ' ').replace(/^(?:\s|<br\s*\/?>)+|(?:\s|<br\s*\/?>)+$/gi, '') };
+}
+const wordsOf = t => { if (!t.includes('![')) return t; const { pics, words } = apart(t); return words || pics.map(p => p.name).filter(Boolean).join(' '); };       // what stands in the bubble
+const withWords = (t, words) => { const { pics, words: old } = apart(t); return [...pics.map(p => `![${old ? p.name : ''}${p.tail}`), words].filter(Boolean).join(' '); };       // the same pictures with other words
+const decoded = p => p.replace(/(?:%[0-9a-f]{2})+/gi, m => { try { return decodeURIComponent(m); } catch { return m; } }).replace(/\\/g, '/'), fileOf = p => decoded(p).split('/').pop();
+const plain = t => {                                    // the name of a bubble
+  if (t.includes('![')) { const { pics, words } = apart(t); if (pics.length) return plain(words || pics.map(p => p.name).join(' ')) || pics.map(p => fileOf(p.path)).join(', '); }
+  return t.replace(/<br\s*\/?>/gi, ' ').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim();
+};
+const norm = t => { const n = plain(t).toLowerCase(); return t.includes('![') ? n.replace(/[*_`"]/g, '') : n; };
 const branch = (b, out = []) => { out.push(b); for (const c of b.kids) if (!c.draft) branch(c, out); return out; };   // it and all under it, in reading order
 
 function readOptions(body){                            // the inside of {...}; null when it is not options but text
@@ -303,6 +323,7 @@ function index(){
   const walk = (b, depth, hidden) => {
     b.depth = depth; b.under = 0; b.free = b.loose && depth === 1; b.col = depth > 1 ? b.parent.col : depth ? b : null; ids.set(b.id, b); all.push(b);        // free: not connected to anything (yet); col: the main branch it is in
     b.v = views.get(b.id); if (!b.v) views.set(b.id, b.v = { on: false, x: 0, y: 0 });
+    if (depth === 1) b.most = 0; if (depth) b.col.most = Math.max(b.col.most, lengthOf(b), b.text.includes('![') && apart(b.text).pics.length ? 301 : 0);                 // the longest text in a main branch: how wide its column is
     if (!hidden) shown.push(b);
     if (b.to.length) linked.push(b);
     for (const c of b.kids) { c.parent = b; walk(c, depth + 1, hidden || b.folded); b.under += 1 + c.under; }
@@ -328,11 +349,14 @@ function travel(from, to){                              // undo and redo, also o
   save(); refresh();
 }
 
-function alike(a, b){                                   // how much two texts look alike, 0..1 (shared letter pairs)
-  const pairs = t => { t = norm(t); const p = []; for (let i = 0; i < t.length - 1; i++) p.push(t.slice(i, i + 2)); return p.length ? p : [t]; };
-  const x = pairs(a), y = pairs(b), n = x.length + y.length; let same = 0;
-  for (const p of x) { const i = y.indexOf(p); if (i >= 0) { y.splice(i, 1); same++; } }
-  return 2 * same / n;
+function pairsIn(t){                                    // the letter pairs in a text, and how often each is there
+  const m = new Map(); t = norm(t); const n = Math.max(1, t.length - 1);
+  for (let i = 0; i < n; i++) { const p = t.slice(i, i + 2); m.set(p, (m.get(p) || 0) + 1); }
+  return { m, n };
+}
+function alike(x, y){                                   // how much two texts look alike, 0..1
+  let same = 0; for (const [p, n] of x.m) same += Math.min(n, y.m.get(p) || 0);
+  return 2 * same / (x.n + y.n);
 }
 const lookOf = b => JSON.stringify([b.text, b.color, b.star, b.size, b.width, b.notes, b.check]);
 
@@ -342,6 +366,7 @@ function adopt(old, now){
   const fresh = [], changed = [], used = new Set([1]); let counts = null;
   const count = m => { const n = new Map(); for (const b of branch(m.root)) { const k = norm(b.text); n.set(k, (n.get(k) || 0) + 1); } return n; };
   const extra = (b, mine) => { counts = counts || [count(old), count(now)]; const k = norm(b.text); return (counts[mine].get(k) || 0) > (counts[1 - mine].get(k) || 0); };       // words that are in both versions as often did not change: that bubble is somewhere else
+  const known = new Map(), pairs = t => { let p = known.get(t); if (!p) known.set(t, p = pairsIn(t)); return p; };
   const pair = (o, n) => { n.id = o.id; n.was = o; used.add(o.id); };
   const match = (o, n) => {                             // the same bubble in both versions: pair up what is under it
     const left = new Map(); let rest = [];
@@ -350,7 +375,7 @@ function adopt(old, now){
     let over = [...left.values()].flat(); if (rest.length && over.length) { over = over.filter(c => extra(c, 0)); rest = rest.filter(c => extra(c, 1)); }
     if (rest.length * over.length < 20000) for (const c of rest) {            // reworded: the most similar one that is left
       let best = null, top = .45;
-      for (const x of over) if (!used.has(x.id)) { const s = alike(x.text, c.text); if (s > top) { top = s; best = x; } }
+      for (const x of over) if (!used.has(x.id)) { const s = alike(pairs(x.text), pairs(c.text)); if (s > top) { top = s; best = x; } }
       if (!best && over.length === 1 && rest.length === 1 && !used.has(over[0].id) && o.kids.indexOf(over[0]) === n.kids.indexOf(c)) best = over[0];
       if (best) pair(best, c);
     }
@@ -361,7 +386,7 @@ function adopt(old, now){
   for (const o of branch(old.root)) if (!used.has(o.id)) { const k = norm(o.text); lost.has(k) ? lost.get(k).push(o) : lost.set(k, [o]); }
   for (const n of branch(now.root)) if (!n.id) { const o = (lost.get(norm(n.text)) || []).find(x => !used.has(x.id)); if (o) { pair(o, n); match(o, n); } }
   for (const n of branch(now.root)) {
-    if (!n.id) { n.id = nextId++; fresh.push(n); } else if (n.was && lookOf(n) !== lookOf(n.was)) changed.push(n);
+    if (!n.id) { n.id = nextId++; fresh.push(n); } else if (n.was && lookOf(n) !== lookOf(n.was)) { changed.push(n); if (n.was.text !== n.text) n.before = n.was.text; }
     delete n.was;
   }
   return { fresh, changed };
@@ -380,9 +405,15 @@ function load(t){                                       // text to map
   const news = old ? adopt(old, map) : null;
   if (!old) for (const b of branch(map.root)) if (!b.id) b.id = nextId++;
   if (editing) {                                        // the bubble being written in stays, even if it is not in the file (any more)
-    const have = new Map(branch(map.root).map(b => [b.id, b]));
+    const have = new Map(branch(map.root).map(b => [b.id, b])), now = have.get(editing.id);
+    const words = now && wordsOf(now.text);
+    if (now && !editing.fresh && !ed.hidden && words !== editing.before && cleaned(ed.innerText) === editing.before) {          // you did not type anything yet: what the AI writes is in the editor at once
+      const old = ed.textContent, r = document.createRange(), s = getSelection(), here = s.focusNode && ed.contains(s.focusNode); let at = 0; if (here) { r.selectNodeContents(ed); r.setEnd(s.focusNode, s.focusOffset); at = r.toString().length; }
+      const t = ed.textContent = words.replace(/<br\s*\/?>/gi, '\n'); editing.before = words;
+      if (here && ed.firstChild) s.collapse(ed.firstChild, t.endsWith(old.slice(at)) ? t.length - (old.length - at) : Math.min(at, t.length));
+    }
     if (editing.fresh || !have.has(editing.id)) {
-      if (!editing.fresh) { const o = ids.get(editing.id); Object.assign(editing, { fresh: true, parent: o.parent ? o.parent.id : 1, index: o.parent ? o.parent.kids.indexOf(o) : 0, extra: {}, draft: bubble({ id: o.id, draft: true }) }); }
+      if (!editing.fresh) { const o = ids.get(editing.id); Object.assign(editing, { fresh: true, parent: o.parent ? o.parent.id : 1, index: o.parent ? o.parent.kids.indexOf(o) : 0, extra: {}, draft: bubble({ id: o.id, draft: true, text: withWords(o.text, '') }) }); }
       let p = ids.get(editing.parent); while (p && !have.has(p.id)) p = p.parent;
       p = p ? have.get(p.id) : map.root; editing.parent = p.id;
       p.kids.splice(Math.min(editing.index, p.kids.length), 0, editing.draft); editing.draft.parent = p;
@@ -398,6 +429,7 @@ function onDisk(d){
   const t = lf(d.text);
   if (t === text) { version = d.v; return; }
   const start = text === null, news = pending.length ? redoOn(d) : accept(d);
+  if (given && sel === given && !editing) sel = 0; given = 0;
   refresh({ start, news, from: 'ai' });
   if (!start) { $('dot').classList.add('hit'); setTimeout(() => $('dot').classList.remove('hit'), 250); }
 }
@@ -429,8 +461,8 @@ async function save(){
 let asking = null, wake = null, failures = 0;
 async function watch(){                                 // the server answers the moment the file changes, or after 20 seconds
   for (;;) {
-    const away = !stage.clientWidth || document.hidden, t0 = performance.now(), asked = version;
-    let pause = away ? 1000 : 0, d = null;
+    const unseen = () => !stage.clientWidth || document.hidden, away = unseen(), t0 = performance.now(), asked = version;
+    let pause = 0, d = null;
     try {
       asking = new AbortController();
       const r = await fetch('__md?v=' + encodeURIComponent(asked) + '&wait=' + (away ? 0 : 20), { cache: 'no-store', signal: asking.signal });
@@ -439,28 +471,43 @@ async function watch(){                                 // the server answers th
     } catch (e) {
       if (e.name !== 'AbortError') { pause = 700; if (++failures > 2) { $('dot').classList.add('off'); $('dot').title = 'Viewer is not running'; setSave('viewer stopped — open the file again to resume'); } }
     }
-    if (d && d.look) { try { await describe(d.picture); } catch (e) { console.error(e); pause = 400; } }
+    if (d && d.text) await ready(d.text);
+    if (d && d.look) { try { await answer(d); } catch (e) { console.error(e); pause = 400; } }
     else if (d) {
       while (saving !== null || (grab && grab.moved)) await new Promise(r => setTimeout(r, 15));       // first finish our own save, or what is being dragged
       if (version === asked) try { onDisk(d); } catch (e) { console.error(e); pause = 400; }          // otherwise it is older than what is here now: ask again
     }
+    if (away && unseen()) pause = 1000;                 // still out of view: once a second is enough
     await new Promise(r => { wake = r; setTimeout(r, pause); });
   }
 }
-async function describe(picture){                       // mindmap.py asks how the map looks: its size, what overlaps, and a picture
+async function answer(q){                               // mindmap.py asks something: how does the map look, what is selected, or: zoom in on this, point at this
+  for (let i = 0; i < 60 && (saving !== null || pending.length); i++) await new Promise(r => setTimeout(r, 15));      // it counts bubbles in the file, so our own changes go there first
+  for (let i = 0; i < 80 && q.picture && [...art.values()].some(p => !p.state); i++) await new Promise(r => setTimeout(r, 15));
+  if ((q.zoom || q.point) && !stage.clientWidth && shell && shell.activate) shell.activate(TAB);                       // the map is behind another tab
+  const here = branch(map.root), find = finder(here), s = get(sel), out = {};
+  const those = list => list.map(([i, name]) => !i ? map.root : here[i] && norm(here[i].text) === norm(name) ? here[i] : find(name)).filter(b => b && b.v.on);
+  if (q.zoom) { const on = those(q.zoom).filter(b => b.parent); if (on.length) zoomOn(on.map(b => b.id)); else wholeMap(); out.did = 'zoom'; }
+  else if (q.point) { const on = those(q.point); if (on.length) { pointAt(on); out.did = 'point'; } }
+  else if (!q.selected) Object.assign(out, describe(q.picture));
+  out.selected = s && !s.draft ? { at: here.indexOf(s), name: nameOf(s, find) } : null; out.writing = !!(s && s.draft);
+  await fetch('__looks', { method: 'POST', body: JSON.stringify(out) });
+}
+let snapping = false;
+function describe(picture){                             // its size, what overlaps, and a picture
   const b = bounds(), row = [...shown].sort((a, b) => a.v.ty - b.v.ty), over = [];
   for (let i = 0; i < row.length && over.length < 200; i++) for (let j = i + 1, a = row[i].v; j < row.length && row[j].v.ty < a.ty + a.h - 1; j++) { const c = row[j].v; if (c.tx < a.tx + a.pw - 1 && a.tx < c.tx + c.pw - 1) over.push([plain(row[i].text), plain(row[j].text)]); }
   const d = { width: Math.round(b.r - b.l), height: Math.round(b.b - b.t), columns: !!map.root.columns, overlaps: over.length, pairs: over.slice(0, 8), placed: all.filter(b => b.at || b.shift).length, loose: all.filter(b => b.free).length, folded: all.filter(b => b.folded && b.under).length };
   if (picture) {                                        // the whole map as it is now, without the selection; large maps get smaller letters
-    const c = document.createElement('canvas'), pad = 24, k = Math.min(1.5, 2400 / (b.r - b.l + 2 * pad), 2400 / (b.b - b.t + 2 * pad)), now = shown.map(({ v }) => [v, v.x, v.y, v.flash]), was = { dpr, sel, hits, inView, arrows };
+    const c = document.createElement('canvas'), pad = 24, k = Math.min(1.5, 2400 / (b.r - b.l + 2 * pad), 2400 / (b.b - b.t + 2 * pad)), now = shown.map(({ v }) => [v, v.x, v.y, v.flash, v.marks]), was = { dpr, sel, hits, inView, arrows, spot, sought };
     c.width = Math.ceil((b.r - b.l + 2 * pad) * k); c.height = Math.ceil((b.b - b.t + 2 * pad) * k);
-    for (const [v] of now) { v.x = v.tx; v.y = v.ty; v.flash = null; }
-    dpr = 1; sel = 0; hits = [];
+    for (const [v] of now) { v.x = v.tx; v.y = v.ty; v.flash = v.marks = null; }
+    dpr = 1; sel = 0; hits = []; spot = null; sought = ''; snapping = true;
     try { scene(c.getContext('2d', { alpha: false }), { x: (pad - b.l) * k, y: (pad - b.t) * k, k }, c.width, c.height, performance.now()); }
-    finally { for (const [v, x, y, f] of now) { v.x = x; v.y = y; v.flash = f; } ({ dpr, sel, hits, inView, arrows } = was); ctx = screen2d; }
+    finally { snapping = false; for (const [v, x, y, f, m] of now) { v.x = x; v.y = y; v.flash = f; v.marks = m; } ({ dpr, sel, hits, inView, arrows, spot, sought } = was); ctx = screen2d; }
     d.picture = c.toDataURL('image/png').split(',')[1];
   }
-  await fetch('__looks', { method: 'POST', body: JSON.stringify(d) });
+  return d;
 }
 function lookNow(){ if (asking) asking.abort(); if (wake) wake(); }        // back in view: do not wait for the next look
 
@@ -476,13 +523,14 @@ function widthOf(s, font){                              // of a word in letters 
 function tokens(s, st = {}, out = []){                  // words, with **bold**, *italic*, `code`, [links](…) and <br>
   const words = (t, st) => { for (const m of t.matchAll(/(\s*)(\S+)|\s+$/g)) if (m[2]) { out.push({ t: m[2], sp: !!m[1] || out.space, ...st }); out.space = false; } else out.space = true; };
   if (!/[*_`[<]/.test(s)) { words(s, st); return out; }
-  const R = /\*\*(\S(?:[\s\S]*?\S)?)\*\*|(?<!\w)__(\S(?:[\s\S]*?\S)?)__(?!\w)|\*(\S(?:[^*]*?\S)?)\*|(?<!\w)_(\S(?:[^_]*?\S)?)_(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^()\s]+)\)|<br\s*\/?>/gi;
+  const R = /\*\*(\S(?:[\s\S]*?\S)?)\*\*|(?<!\w)__(\S(?:[\s\S]*?\S)?)__(?!\w)|\*(\S(?:[^*]*?\S)?)\*|(?<!\w)_(\S(?:[^_]*?\S)?)_(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^()\s]+)\)|<br\s*\/?>|!\[([^\]]*)\]\(([a-z][a-z0-9+.-]+:[^()\s]+)\)/gi;
   let at = 0;
   for (let m; (m = R.exec(s)); at = R.lastIndex) {
     words(s.slice(at, m.index), st);
     if (m[0][0] === '<') { out.push({ br: true }); out.space = false; }
     else if (m[5]) words(m[5], { ...st, c: 1 });
     else if (m[6]) tokens(m[6], { ...st, u: m[7] }, out);
+    else if (m[9]) tokens(m[8].trim() || 'picture', { ...st, u: m[9] }, out);          // on the web
     else tokens(m[1] || m[2] || m[3] || m[4], { ...st, ...(m[1] || m[2] ? { b: 1 } : { i: 1 }) }, out);
   }
   words(s.slice(at), st);
@@ -522,25 +570,88 @@ function flow(s, weight, fs, max, even){                // text set in lines no 
       p.parts.forEach((t, j) => {
         const b = bits.at(-1);
         if (b && b.f === t.f && b.u === t.u) b.t += (i && !j && p.gap ? ' ' : '') + t.t; else bits.push({ t: t.t, x, f: t.f, font: t.f.replace('@', tidy(fs)), u: t.u });
-        x += t.w;
+        x += t.w; bits.at(-1).w = x - bits.at(-1).x;
       });
     });
     return { bits, w: x };
   });
   return { rows, w: best.widest, h: n * fs * LINE, fs };
 }
+// More than a few lines is something to read, not a label: normal letters, from the left, in a box that gets wider as the text gets longer.
+const LONG = 120, written = b => editing && editing.id === b.id && !ed.hidden ? ed.textContent : wordsOf(b.text);
+const lengthOf = b => { const t = written(b); return t.length > LONG ? t.replace(/<br\s*\/?>/gi, ' ').length : t.length; }, long = b => b.depth > 0 && lengthOf(b) > LONG;
+const rank = b => Math.min(long(b) ? Math.max(2, b.depth) : b.depth, 3);                // which letter size and weight
+const boxWidth = b => Math.round(FS[rank(b)] * b.size * (clamp(Math.ceil(Math.sqrt(lengthOf(b)) * 1.22 / 4) * 4, 16, 40) + 1.72));      // in steps, so it is not on the move while you write
 const COLUMN = 250, INDENT = 22, GAP_COL = 36;           // the columns layout: every bubble in a column is as wide as the column, less what it is indented
-const cardWidth = b => Math.max(110, (b.col.width || (map.root.columns > 1 ? map.root.columns : COLUMN)) - INDENT * Math.max(0, b.depth - 2));
-const widthFor = b => !map.root.columns ? b.width : b.parent ? cardWidth(b) : 0;       // 0: as wide as its text
+const cardWidth = b => Math.max(110, (b.col.width || (map.root.columns > 1 ? map.root.columns : b.col.most > 800 ? 520 : b.col.most > 300 ? 400 : COLUMN)) - INDENT * Math.max(0, b.depth - 2));
+const widthFor = b => !map.root.columns ? b.width || (long(b) ? boxWidth(b) : 0) : b.parent ? cardWidth(b) : 0;       // 0: as wide as its text
 const roomFor = (b, fs) => !map.root.columns || b.parent ? fs * 16 : Math.max(700, b.kids.reduce((w, c) => w + (c.free || c.at ? 0 : cardWidth(c) + GAP_COL), -GAP_COL));      // the title runs over all columns
+function framed(b, fs, width){                          // the pictures of a bubble, one under the other, and how much room they take: { list, w: with the edge around them, h: up to the words }
+  if (!b.text.includes('![')) return null;
+  const { pics } = apart(b.text); if (!pics.length) return null;
+  const edge = Math.round(fs * .5), room = width ? width - 2 * edge : fs * 24, most = width ? room * 2 : room, own = b.width && !map.root.columns, list = []; let y = edge, wide = 0;
+  for (const { path } of pics) {
+    const p = pictureAt(path); let w = Math.min(room, fs * 14), h = fs * 5;                       // a place for one that is not there (yet)
+    if (p.img) { w = own ? room : Math.min(room, p.w * b.size); h = w * p.h / p.w; if (h > most) { w *= most / h; h = most; } }      // not larger than it is, unless you made the bubble that wide
+    list.push({ p, y, w, h }); y += h + edge; wide = Math.max(wide, w);
+  }
+  return { list, w: Math.ceil(wide) + 2 * edge, h: y, edge };
+}
 function measure(b){
-  const v = b.v, d = Math.min(b.depth, 3), fs = FS[d] * b.size, width = widthFor(b), room = roomFor(b, fs), tag = map.root.columns && b.folded && b.under ? 20 + 7 * String(b.under).length : 0;
-  const key = [d, b.size, width, room, tag, b.check, b.text, ...b.notes].join('\n');
+  const v = b.v, d = rank(b), fs = FS[d] * b.size, width = widthFor(b), room = roomFor(b, fs), tag = map.root.columns && b.folded && b.under ? 20 + 7 * String(b.under).length : 0, pic = framed(b, fs, width);
+  const key = [d, b.size, width, room, tag, b.check, b.text, ...b.notes].join('\n') + (pic ? pic.list.map(x => [x.p.state, x.w, x.h]).join() : '');
   if (v.key === key) return;
-  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4; v.tag = tag;
+  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4; v.tag = tag; v.pics = pic && pic.list; v.top = pic ? pic.h : v.py;       // top: where the words begin
+  if (pic) {                                            // the words are under the pictures, as wide as these
+    const words = wordsOf(b.text), none = !words && b.check === null;
+    v.set = none ? { rows: [], w: 0, h: 0, fs } : flow(words, WT[d], fs, Math.max(fs * 2, (width || Math.max(pic.w, room + 2 * v.px)) - 2 * v.px - v.lead - tag), !width && pic.w < room + 2 * v.px);
+    v.pw = width || Math.ceil(Math.max(fs * 2.6, pic.w, v.set.w + 2 * v.px + v.lead)); v.ph = Math.ceil(v.top + (none ? 0 : v.set.h + v.py));
+    return hang(b);
+  }
   v.set = flow(b.text || '…', WT[d], fs, Math.max(fs * 2, (width ? width - 2 * v.px : room) - v.lead - tag), !width);
   v.pw = width || Math.ceil(Math.max(fs * 2.6, v.set.w + 2 * v.px + v.lead)); v.ph = Math.ceil(v.set.h + 2 * v.py);
   hang(b);
+}
+function spelled(f){                                    // the text of a bubble as it stands there, the place of every piece of it, and the same text to search in
+  if (f.pieces) return f; let s = ''; f.pieces = []; f.low = ''; f.at = [];
+  f.rows.forEach((row, i) => { if (s) s += ' '; let end = null; for (const b of row.bits) { if (end !== null && b.x > end + .5) s += ' '; f.pieces.push({ i, b, from: s.length }); s += b.t; end = b.x + b.w; } });
+  for (let i = 0; i < s.length; i++) { const c = s[i].toLowerCase(); if (!/[*_`"]/.test(c) && c.length === 1) { f.low += c; f.at.push(i); } }
+  f.text = s; return f;
+}
+const said = t => { let s = ''; for (const x of tokens(wordsOf(t))) s += x.br ? ' ' : (x.sp ? ' ' : '') + x.t; return s.split(/\s+/).filter(Boolean); };          // the words of a text, as they are shown
+function pairUp(a, b){                                  // two rows of words: for every word of a which one of b it is, or -1
+  const to = new Int32Array(a.length).fill(-1); let i = 0, n = a.length, m = b.length;
+  while (i < n && i < m && a[i] === b[i]) { to[i] = i; i++; } while (n > i && m > i && a[n - 1] === b[m - 1]) to[--n] = --m;
+  const N = n - i, M = m - i; if (N * M > 4e6) return to;
+  const same = Array.from({ length: N + 1 }, () => new Uint16Array(M + 1)); for (let x = N - 1; x >= 0; x--) for (let y = M - 1; y >= 0; y--) same[x][y] = a[i + x] === b[i + y] ? same[x + 1][y + 1] + 1 : Math.max(same[x + 1][y], same[x][y + 1]);
+  for (let x = 0, y = 0; x < N && y < M;) if (a[i + x] === b[i + y]) to[i + x++] = i + y++; else if (same[x + 1][y] >= same[x][y + 1]) x++; else y++;
+  return to;
+}
+function newWords(was, now){                            // which words of a text are new: their numbers; null when it is a different text altogether
+  const b = said(now), old = new Set(pairUp(said(was), b)), fresh = b.map((_, i) => i).filter(i => !old.has(i));
+  return fresh.length > b.length * .6 ? null : fresh;
+}
+function together(was, mine, theirs){                   // you and the AI changed the same text: both changes; where they are in the same place, yours
+  const bits = t => t.match(/<br\s*\/?>|\s+|[^\s<]+|</gi) || [], A = bits(was), M = bits(mine), T = bits(theirs), m = pairUp(A, M), t = pairUp(A, T); let out = '', a = 0, x = 0, y = 0, clash = false;
+  for (let i = 0; i <= A.length; i++) {
+    const end = i === A.length; if (!end && (m[i] < 0 || t[i] < 0)) continue;
+    const old = A.slice(a, i).join(''), my = M.slice(x, end ? M.length : m[i]).join(''), their = T.slice(y, end ? T.length : t[i]).join('');
+    if (my !== old && their !== old && my !== their) clash = true;
+    out += (my === old ? their : my) + (end ? '' : A[i]); if (!end) { a = i + 1; x = m[i] + 1; y = t[i] + 1; }
+  }
+  return { text: out, clash };
+}
+let sought = '';
+function marked(b){                                     // where the marks in a long text come: { i: line, x, w, found }
+  const v = b.v, out = [], m = v.marks && v.marks.text === b.text && performance.now() < v.marks.until ? v.marks : null; if (!v.set || !(sought || m) || !long(b)) return out;
+  const f = spelled(v.set), spans = [];
+  if (m) { let n = 0; const news = new Set(m.words); for (const w of f.text.matchAll(/\S+/g)) if (news.has(n++)) { const l = spans.at(-1); if (l && w.index === l[1] + 1) l[1] += w[0].length + 1; else spans.push([w.index, w.index + w[0].length]); } }
+  if (sought) for (let i = f.low.indexOf(sought); i >= 0; i = f.low.indexOf(sought, i + sought.length)) spans.push([f.at[i], f.at[i + sought.length - 1] + 1, 1]);
+  for (const [from, to, found] of spans) for (const { i, b: bit, from: o } of f.pieces) {
+    const p = Math.max(from, o) - o, q = Math.min(to, o + bit.t.length) - o; if (p >= q) continue;
+    const wide = t => { probe.font = bit.font; return probe.measureText(t).width; }, x = bit.x + wide(bit.t.slice(0, p)); out.push({ i, x, w: wide(bit.t.slice(p, q)), found: !!found });
+  }
+  return out;
 }
 function hang(b){                                       // the comments hang under the bubble
   const v = b.v, room = map.root.columns && b.parent ? v.pw - 40 : 230; let y = v.ph; v.w = v.pw;
@@ -548,11 +659,102 @@ function hang(b){                                       // the comments hang und
   v.h = y;
 }
 
+// ----- the pictures: loaded once, and again when their file was saved again -----
+const art = new Map();                                  // path as it is in the map -> { url, state: '' (not known yet), ok, missing, outside, broken; v: the version on screen; img, w, h }
+const TYPES = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i, BASE = location.pathname.replace(/[^/]*$/, '');
+let artTimer = 0, askingArt = false, askArtAgain = false, oldServer = false, artIn = 0;
+function addressOf(path){                               // as the server gets it; '' when it is not in the folder of the map
+  const p = decoded(path); let deep = 0; if (/^(\/|[a-z]:)/i.test(p)) return '';
+  for (const s of p.split('/')) { deep += s === '..' ? -1 : s && s !== '.' ? 1 : 0; if (deep < 0) return ''; }
+  return encodeURI(path.replace(/\\/g, '/')).replace(/%25([0-9a-f]{2})/gi, '%$1').replace(/[#?]/g, encodeURIComponent);
+}
+function pictureAt(path){
+  let p = art.get(path); if (p) return p;
+  art.set(path, p = { path, url: addressOf(path), state: '', v: '', seen: '', asked: null, img: null, w: 0, h: 0, tries: 0, gone: 0 });
+  if (!p.url) p.state = 'outside'; else if (!TYPES.test(decoded(path))) p.state = 'broken'; else { clearTimeout(artTimer); artTimer = setTimeout(checkArt, 0); }
+  return p;
+}
+async function ready(t){                                // a version of the map with new pictures in it: wait for them, but not long, so that the map does not jump when they come in
+  if (!t.includes('![')) return;
+  const fresh = []; for (const m of t.replace(COMMENT, '').matchAll(PICTURE)) for (const { path } of apart(m[0]).pics) if (!art.has(path)) fresh.push(pictureAt(path));
+  for (const end = performance.now() + 700; fresh.some(p => !p.state) && performance.now() < end;) await new Promise(r => setTimeout(r, 8));
+}
+async function checkArt(){                              // once a second: which version of every picture is there now
+  clearTimeout(artTimer); if (!art.size) return;
+  artTimer = setTimeout(checkArt, 1000);
+  if (askingArt) { askArtAgain = true; return; }
+  const used = new Set(); for (const b of all) if (b.v && b.v.pics) for (const x of b.v.pics) used.add(x.p);
+  const list = [...art.values()].filter(p => p.url && (!p.state || (used.has(p) && TYPES.test(decoded(p.path)))));
+  if (!list.length || ((document.hidden || !stage.clientWidth) && list.every(p => p.state))) return;                  // out of view: later
+  let soon = askArtAgain = false; askingArt = true;
+  try {
+    const r = await fetch('__images', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths: list.map(p => p.url) }) });
+    oldServer = r.status === 204;                       // the program that runs is from before the pictures: it only gives them
+    const versions = oldServer ? [] : (await r.json()).versions;
+    list.forEach((p, i) => { if (oldServer) { if (!p.state && p.asked === null) loadPicture(p, ''); } else if (newVersion(p, versions[i])) soon = true; });
+  } catch { for (const p of list) if (!p.state && p.asked === null) loadPicture(p, ''); }
+  askingArt = false;
+  if (soon || askArtAgain) { clearTimeout(artTimer); artTimer = setTimeout(checkArt, askArtAgain ? 0 : 250); }
+}
+function newVersion(p, now){                            // true: look again in a moment
+  if ((p.state && now === p.v) || now === p.asked) { p.seen = now; p.gone = 0; return false; }
+  if (now === 'missing' || now === 'outside') {
+    if (p.state === 'ok' && performance.now() - (p.gone = p.gone || performance.now()) < 3000) return true;         // some programs take the old file away before they write the new one
+    settled(p, now, now); return false;
+  }
+  p.gone = 0;
+  if (p.state && p.seen !== now) { p.seen = now; return true; }              // it may still be written: wait until it holds still
+  loadPicture(p, now); return false;
+}
+function loadPicture(p, v){                             // the old one stays on screen until the new one is there
+  const img = new Image(); p.asked = v;
+  img.onload = () => { if (p.asked !== v) return; p.asked = null; p.tries = 0; const again = p.state === 'ok'; p.w = img.naturalWidth || 300; p.h = img.naturalHeight || 200; p.img = easy(img, p); settled(p, 'ok', v, again); };
+  img.onerror = () => { if (p.asked !== v) return; p.asked = null; if (++p.tries > 2 || !v) { p.tries = 0; settled(p, 'broken', v); } else { clearTimeout(artTimer); artTimer = setTimeout(checkArt, 250); } };
+  img.src = p.url + (v ? '?v=' + encodeURIComponent(v) : '');
+}
+function copy(img, w, h){
+  const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); return c;
+}
+function easy(img, p){                                  // smaller copies of a picture, each half as large as the one before: shrinking a large one again for every frame is slow
+  const most = Math.max(p.w, p.h), svg = /\.svg$/i.test(decoded(p.path)), k = 1200 / most, sizes = [svg || k < 1 ? copy(img, p.w * k, p.h * k) : img];
+  for (let w = sizes[0].width / 2, h = sizes[0].height / 2; Math.max(w, h) > 75; w /= 2, h /= 2) sizes.push(copy(sizes.at(-1), w, h));
+  p.sizes = sizes; p.full = svg || k < 1 ? img : null; p.copy = svg || most > 4500;                                // full: only for when you are zoomed in on it
+  const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true }); c.width = c.height = 48; x.drawImage(sizes[0], 0, 0, 48, 48); p.clear = p.shut = false;
+  try { const d = x.getImageData(0, 0, 48, 48).data; for (let i = 3; i < d.length; i += 4) if (d[i] < 250) { p.clear = true; break; } } catch { p.clear = p.shut = true; }       // clear: you can see through it, so it gets white behind it; shut: the browser does not let it into a snapshot
+  return sizes[0];
+}
+function sizeFor(p, need){                              // the smallest one that is sharp at this many points wide
+  let s = p.sizes[0]; if (need > s.width * 1.1 && p.full && !moving) { if (p.copy) { const k = 3000 / Math.max(p.w, p.h); p.full = copy(p.full, p.w * k, p.h * k); p.copy = false; } return p.full; }
+  for (const c of p.sizes) if (c.width >= need) s = c; return s;
+}
+function settled(p, state, v, again){                   // a picture came, changed or went: the map makes room for it
+  p.state = state; p.v = v; if (state !== 'ok') p.img = null;
+  if (!map) return;
+  const on = all.filter(b => b.v && b.v.pics && b.v.pics.some(x => x.p === p)); if (!on.length) return;
+  if (again) { const t = performance.now(); for (const b of on) b.v.flash = { t, fresh: false }; busy = Math.max(busy, t + FLASH); }
+  const show = () => { if (grab && grab.moved) { artIn = setTimeout(show, 60); return; } refresh({ from: 'art' }); };          // not while something is being dragged
+  clearTimeout(artIn); artIn = setTimeout(show, 10);
+}
+function drawPictures(b, k, solid){
+  const v = b.v, r = v.fs * .4;
+  for (const { p, y, w, h } of v.pics) {
+    const x = v.x + (v.pw - w) / 2, t = v.y + y; ctx.save(); ctx.globalAlpha *= solid; ctx.beginPath(); ctx.roundRect(x, t, w, h, Math.min(r, w / 2, h / 2));
+    if (p.img && !(snapping && p.shut)) { if (p.clear) { ctx.fillStyle = '#fff'; ctx.fill(); } ctx.clip(); const s = sizeFor(p, w * k * dpr); ctx.imageSmoothingQuality = s === p.full || s.width < w * k * dpr ? 'high' : 'low'; ctx.drawImage(s, x, t, w, h); ctx.restore(); continue; }
+    ctx.fillStyle = look.bg; ctx.globalAlpha *= .55; ctx.fill(); ctx.globalAlpha = solid;
+    if (p.state && h * k > 24) {                        // why it is not there
+      const file = fileOf(p.path), why = p.state === 'missing' ? 'not found' : p.state === 'outside' ? 'not in the folder of this map' : p.state === 'ok' ? 'picture' : TYPES.test(file) ? 'cannot be shown' : 'cannot be shown: save it as .png', size = v.fs * .8;
+      ctx.fillStyle = look.fg; ctx.textAlign = 'center'; ctx.font = `600 ${tidy(size)}px system-ui`; let s = file; while (s.length > 6 && ctx.measureText(s).width > w - size) s = s.slice(0, Math.ceil(s.length / 2) - 2) + '…' + s.slice(Math.floor(s.length / 2) + 1);
+      ctx.fillText(s, x + w / 2, t + h / 2 - size * .25); ctx.font = `${tidy(size * .9)}px system-ui`; ctx.fillStyle = look.muted; ctx.fillText(why, x + w / 2, t + h / 2 + size * 1.05, w - 8);
+    }
+    ctx.restore();
+  }
+}
+
 // ================= 4. where the bubbles go =================
 // Branches fan out left and right of the middle. A bubble with `at` is pinned: that far from its parent,
 // and out of the row. `shift` nudges a bubble from the place it gets here.
 const GAP_X = 44, GAP_Y = 9, GAP_MAIN = 24;
-const SHAPE = { least: 640, tall: 1.2, mainLeast: 900, mainTall: 1.3 };     // how high a column gets before a next one starts, and how that grows with the map
+const SHAPE = { least: 640, tall: 1.6, mainLeast: 900, mainTall: 1.7 };     // how high a column gets before a next one starts, and how that grows with the map
 const AUTO = ['blue', 'green', 'orange', 'purple', 'teal', 'pink', 'yellow', 'red'];
 const midX = b => b.v.tx + b.v.pw / 2, midY = b => b.v.ty + b.v.ph / 2, homeX = b => b.parent ? midX(b) : 0, homeY = b => b.parent ? midY(b) : 0;      // home: what `at` is counted from
 
@@ -574,21 +776,28 @@ function extent(b){                                     // the room a bubble and
   const v = b.v, kids = [];
   if (!b.folded) for (const c of b.kids) { extent(c); if (!c.at) kids.push(c); }
   b.A = v.ph / 2; b.B = v.h - v.ph / 2; b.W = v.w;
-  if (kids.length && b.parent) { const r = lay(kids, GAP_Y, SHAPE.tall, SHAPE.least, GAP_X, 0); b.A = Math.max(b.A, r.A); b.B = Math.max(b.B, r.B); b.W += r.W; }
+  if (kids.length && b.parent) { const r = lay(kids, GAP_Y, SHAPE.tall, SHAPE.least, GAP_X, 0, v, 'begins'); b.A = Math.max(b.A, r.A); b.B = Math.max(b.B, r.B); b.W += r.W; }
 }
 // Bubbles that hang under the same one stand in a column. When that gets too tall they go on in a next column, so a
 // big map grows in both directions. Lines to the next columns run through a gap in the middle of the nearer ones.
-function columns(kids, gap, tall, least){
-  let T = -gap, S = 0; for (const c of kids) { const h = c.A + c.B + gap; T += h; S += h * (c.W + GAP_X); }
-  if (T <= least) return [kids];
-  let limit = least, h = 0; while (limit < Math.sqrt(S * tall)) limit *= 1.3;            // in steps, so things do not move with every bubble that is added
-  const cols = [[]];
-  for (const c of kids) { const x = c.A + c.B; if (h && h + x > limit) { cols.push([]); h = 0; } cols.at(-1).push(c); h += x + gap; }
-  if (cols.length > 1 && h < limit * .22) { const few = cols.pop(); cols.at(-1).push(...few); }                     // no last column with next to nothing in it
+// Where the columns began is remembered (in v): a branch must not jump to another column and back while the map grows.
+function columns(kids, gap, tall, least, v, side){
+  const high = col => col.reduce((a, c) => a + c.A + c.B + gap, -gap), T = high(kids), begins = new Set(v[side]), was = [[]];
+  let S = 0; for (const c of kids) { S += (c.A + c.B + gap) * (c.W + GAP_X); if (begins.has(c.id) && was.at(-1).length) was.push([]); was.at(-1).push(c); }
+  const limit = Math.max(least, Math.sqrt(S * tall)), near = was.slice(0, -1);
+  const fill = list => {
+    const cols = [[]]; let h = 0;
+    for (const c of list) { const x = c.A + c.B; if (h && h + x > limit) { cols.push([]); h = 0; } cols.at(-1).push(c); h += x + gap; }
+    if (cols.length > 1 && h < limit * .22) { const few = cols.pop(); cols.at(-1).push(...few); }                   // no last column with next to nothing in it
+    return cols;
+  };
+  const stay = near.length && T > least * .8 && near.length <= Math.ceil(T / limit) && near.every(col => high(col) < limit * 1.35 && high(col) > limit * .3);
+  const cols = stay ? [...near, ...fill(was.at(-1))] : T <= least ? [kids] : fill(kids);
+  v[side] = cols.slice(1).map(col => col[0].id);
   return cols;
 }
-function lay(kids, gap, tall, least, first, spread){    // gives every kid its place (ox, oy) from the outer edge and the middle line of the parent
-  const cols = columns(kids, gap, tall, least); let x = first, A = 0, B = 0, more = kids.length;
+function lay(kids, gap, tall, least, first, spread, v, side){    // gives every kid its place (ox, oy) from the outer edge and the middle line of the parent
+  const cols = columns(kids, gap, tall, least, v, side); let x = first, A = 0, B = 0, more = kids.length;
   cols.forEach((col, j) => {
     const hs = col.map(c => c.A + c.B), T = hs.reduce((a, h) => a + h + gap, -gap); more -= col.length;
     let y = -T / 2, W = 0;
@@ -634,7 +843,7 @@ function arrange(){
   const walls = r.kids.filter(c => c.at).map(c => { const d = c.at[0] < 0 ? -1 : 1, x = c.at[0] - d * c.v.pw / 2; return { l: d > 0 ? x : x - c.W, r: d > 0 ? x + c.W : x, t: c.at[1] - c.A, b: c.at[1] + c.B }; }).sort((a, b) => a.t - b.t);
   for (const dir of [1, -1]) {
     const row = r.kids.filter(c => !c.at && !c.free && (c.where === 'left') === (dir < 0)); if (!row.length) continue;
-    lay(row, GAP_MAIN, SHAPE.mainTall, SHAPE.mainLeast, GAP_X * 1.4, 3);
+    lay(row, GAP_MAIN, SHAPE.mainTall, SHAPE.mainLeast, GAP_X * 1.4, 3, v, dir > 0 ? 'begins' : 'beginsLeft');
     if (walls.length) dodge(row, dir, v.pw / 2, walls);
     for (const c of row) put(c, dir * (v.pw / 2 + c.ox), c.oy, dir);
   }
@@ -700,10 +909,10 @@ function refresh({ start = false, news = null, from = 'me', still = false } = {}
   }
   for (const [id, v] of views) if (v.on && !seen.has(id)) { v.on = false; if (!start) ghosts.push({ v: { ...v }, t: now }); }
   if (views.size > all.length + 500) for (const id of views.keys()) if (!ids.has(id)) views.delete(id);
-  if (news) for (const b of [...news.fresh, ...news.changed]) { const x = ids.get(b.id); if (x) x.v.flash = { t: now, fresh: news.fresh.includes(b) }; }
+  if (news) for (const b of [...news.fresh, ...news.changed]) { const x = ids.get(b.id); if (x) x.v.flash = { t: now, fresh: news.fresh.includes(b) }; if (x && x.before !== undefined) { const words = long(x) && newWords(x.before, x.text); x.v.marks = words && words.length ? { text: x.text, words, until: now + MARKS } : null; if (x.v.marks) setTimeout(draw, MARKS + 30); delete x.before; } }
   if (news && news.fresh.length + news.changed.length) busy = now + FLASH;
   if (sel) sel = ids.has(sel) ? front(ids.get(sel)).id : 0;
-  if (start) { sel = shown.length < 2 ? 1 : 0; showStart(); } else if (shape !== !!map.root.columns) showStart(false); else if (!still) settle(news, from);
+  if (start) { sel = given = shown.length < 2 ? 1 : 0; showStart(); } else if (shape !== !!map.root.columns) { if (spot && inSpot().size) fitSpot(); else { spot = null; showStart(false); } } else if (!still) settle(news, from);
   shape = !!map.root.columns;
   glide(start || still);
   mini.stale = true;
@@ -712,7 +921,7 @@ function refresh({ start = false, news = null, from = 'me', still = false } = {}
 }
 
 // ================= 5. the view: moving, zooming, and drawing =================
-const cam = { x: 0, y: 0, k: 1 }, GLIDE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220, FLASH = 2600, KMIN = .02, KMAX = 4;
+const cam = { x: 0, y: 0, k: 1 }, GLIDE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220, FLASH = 2600, POINT = 6000, MARKS = 20000, KMIN = .02, KMAX = 4;
 let ctx = screen2d, W = 0, H = 0, dpr = 1, auto = true;                 // auto: the map keeps itself in view until you move the view yourself
 let goal = null, camFrom = null, moving = false, moveT = 0, busy = 0, frame = 0, lateTimer = 0, look = null, hover = null;
 const mini = $('mini'), mtx = mini.getContext('2d'), miniMap = document.createElement('canvas');
@@ -733,9 +942,10 @@ function lookAt(x, y, k = cam.k, jump = false){         // this point of the map
 }
 const TOP = 58, SIDE = 40, BOTTOM = 46;                 // room kept free for the toolbar and the hint
 const fitK = b => Math.min((W - 2 * SIDE) / Math.max(1, b.r - b.l), (H - TOP - BOTTOM) / Math.max(1, b.b - b.t));
-const fitted = k => { const b = bounds(); return { x: W / 2 - (b.l + b.r) / 2 * k, y: (TOP + H - BOTTOM) / 2 - (b.t + b.b) / 2 * k, k }; };
+const fitted = (k, b = bounds()) => { return { x: W / 2 - (b.l + b.r) / 2 * k, y: (TOP + H - BOTTOM) / 2 - (b.t + b.b) / 2 * k, k }; };
+const most = () => (shell ? shell.isFullscreen() : document.fullscreenElement) ? 2 : 1.15;        // full screen is for showing it to others: a small map gets larger letters
 function fitAll(jump){
-  auto = true; goal = fitted(clamp(fitK(bounds()), KMIN, 1.15));
+  auto = true; goal = fitted(clamp(fitK(bounds()), KMIN, most()));
   if (jump) { Object.assign(cam, goal); goal = null; } else startMove();
   draw(true);
 }
@@ -744,7 +954,37 @@ function showStart(jump = true){
   const b = bounds(), k = fitK(b); if (k >= .55) return fitAll(jump);
   auto = true; if (map.root.columns) lookAt(b.l + (W / 2 - SIDE) / .8, b.t + (H / 2 - TOP) / .8, .8, jump); else lookAt(0, 0, .8, jump);       // too big to read as a whole: columns start at the top left
 }
+let spot = null;                                        // zoomed in on these branches ({ ids, back }): they fill the window and the rest is dimmed; back: where the view was
+const inSpot = () => new Set(spot.ids.flatMap(id => ids.has(id) && ids.get(id).v.on ? shownUnder(ids.get(id)) : []));
+const nearest = () => [...inSpot()].some(b => b.v.pics) ? KMAX : 2.2;          // a picture may fill the window
+function zoomOn(list){
+  spot = { ids: list, back: spot ? spot.back : auto ? null : { ...(goal || cam) } };
+  fitSpot(); buildTools(); hint();
+}
+function fitSpot(jump){
+  const b = bounds([...inSpot()]), k = fitK(b), h = ids.get(spot.ids[0]), left = h.dir < 0; auto = true;
+  if (k >= .5) goal = fitted(Math.min(k, nearest()), b);
+  else goal = { x: left ? W - SIDE - b.r * .8 : SIDE - b.l * .8, y: map.root.columns ? TOP - b.t * .8 : (TOP + H - BOTTOM) / 2 - midY(h) * .8, k: .8 };       // too big to read as a whole: start where it begins
+  if (jump) { Object.assign(cam, goal); goal = null; } else startMove();
+  draw();
+}
+function leaveSpot(move = true){                        // back to where you were
+  const s = spot; if (!s) return; spot = null;
+  if (move && s.back) { goal = s.back; auto = false; startMove(); } else if (move) showStart(false);
+  buildTools(); hint(); draw();
+}
+function wholeMap(){ spot = null; fitAll(); buildTools(); hint(); draw(); }
+function pointAt(list){                                 // let them light up for a few seconds, where you can see them
+  const now = performance.now(), small = Math.min(...list.map(b => b.v.fs)), g = goal || cam;
+  if (spot && !list.every(b => inSpot().has(b))) leaveSpot(false);
+  for (const b of list) b.v.flash = { t: now, point: true }; busy = Math.max(busy, now + POINT);
+  const b = bounds(list), k = Math.min(12 / small, fitK(b));                           // large enough to read, but all of them in view
+  if (small * g.k < 9 && k > g.k) { auto = false; lookAt((b.l + b.r) / 2, (b.t + b.b) / 2, k); } else { reveal(list); if (goal) startMove(); }
+  draw();
+}
+const READ = 11, tooTall = b => long(b) && fitK(bounds([b])) < READ / b.v.fs;           // it only fits in the window with letters that are too small to read
 function reveal(list){                                  // move the view just enough to see these
+  if (list.length === 1 && tooTall(list[0]) && cam.k > fitK(bounds(list))) return editing && editing.id === list[0].id ? followCaret() : showPart(list[0]);
   const b = bounds(list), k = Math.min(cam.k, Math.max(.3, fitK(b))), g = goal || cam;
   const l = b.l * g.k + g.x, r = b.r * g.k + g.x, t = b.t * g.k + g.y, u = b.b * g.k + g.y;
   if (l >= SIDE / 2 && r <= W - SIDE / 2 && t >= TOP - 6 && u <= H - BOTTOM / 2) return;
@@ -752,11 +992,32 @@ function reveal(list){                                  // move the view just en
   const dx = l < SIDE ? SIDE - l : r > W - SIDE ? W - SIDE - r : 0, dy = t < TOP ? TOP - t : u > H - BOTTOM ? H - BOTTOM - u : 0;
   goal = { x: g.x + dx, y: g.y + dy, k: g.k }; camFrom = { ...cam };
 }
+function showPart(b, y = null, k = (goal || cam).k){     // of a text that is too tall: this line of it, or else its beginning; when you are already reading it, nothing moves
+  const v = b.v, g = goal || cam, t = v.ty * k + g.y, side = v.pw * k > W - 2 * SIDE ? SIDE - v.tx * k : W / 2 - midX(b) * k;
+  if (y === null && k === g.k && t < H * .6 && t + v.ph * k > H * .4) return;
+  goal = { k, x: side, y: y === null ? TOP - v.ty * k : H / 2 - y * k }; camFrom = { ...cam }; startMove(); draw(true);
+}
+function caretBox(){                                    // where the cursor is in the window: left, top, bottom
+  let { focusNode: n, focusOffset: i } = getSelection(); if (!n || !ed.contains(n)) return null;
+  if (n === ed && i && ed.childNodes[i - 1].nodeType === 3) { n = ed.childNodes[i - 1]; i = n.length; }
+  const r = document.createRange(); r.setStart(n, i); r.collapse(true); let c = r.getClientRects()[0]; if (c) return [c.left, c.top, c.bottom];
+  if (n.nodeType !== 3 || !i) return null;
+  r.setStart(n, i - 1); c = [...r.getClientRects()].at(-1); return !c ? null : n.data[i - 1] === '\n' ? [ed.getBoundingClientRect().left, c.top + c.height, c.bottom + c.height] : [c.right, c.top, c.bottom];
+}
+function followCaret(k = (goal || cam).k){               // what you write stays in view
+  const b = editing && get(editing.id), c = b && caretBox(); if (!c) return;
+  const e = ed.getBoundingClientRect(), v = b.v, was = goal || cam, g = k === was.k ? { ...was } : { k, x: W / 2 - midX(b) * k, y: 0 }, whole = v.pw * k <= W - 2 * SIDE, push = (lo, hi, from, to) => lo < from ? from - lo : hi > to ? to - hi : 0;
+  const x = v.tx + (c[0] - e.left) / cam.k, t = v.ty + v.top - v.py + (c[1] - e.top) / cam.k, u = v.ty + v.top - v.py + (c[2] - e.top) / cam.k; if (k !== was.k) g.y = H / 2 - (t + u) / 2 * k;
+  g.x += push((whole ? v.tx : x) * k + g.x, (whole ? v.tx + v.pw : x) * k + g.x, SIDE, W - SIDE); g.y += push(t * k + g.y, u * k + g.y, TOP, H - BOTTOM);
+  if (Math.abs(g.x - was.x) + Math.abs(g.y - was.y) > .5 || k !== was.k) { goal = g; camFrom = { ...cam }; startMove(); draw(true); }
+}
 function settle(news, from){
   if (!W) return;
-  const b = bounds(), k = fitK(b), g = goal || cam, touched = news ? [...news.fresh, ...news.changed].map(x => ids.get(x.id)).filter(x => x && x.v.on) : [];
+  const touched = news ? [...news.fresh, ...news.changed].map(x => ids.get(x.id)).filter(x => x && x.v.on) : [], lit = spot && inSpot();
+  if (spot && !lit.size) leaveSpot(); else if (spot && !(from === 'me' && sel ? [ids.get(sel)] : touched).every(b => lit.has(b))) leaveSpot(false);       // something changed outside it: that must be seen
+  const b = bounds(spot ? [...lit] : undefined), k = fitK(b), g = goal || cam, top = spot ? nearest() : most(), low = spot ? .5 : .55;
   const out = b.l * g.k + g.x < 8 || b.r * g.k + g.x > W - 8 || b.t * g.k + g.y < 8 || b.b * g.k + g.y > H - 8;
-  if (auto && !editing && k >= .55) { if (out || (g.k < 1 && k > g.k * 1.35)) { goal = fitted(clamp(k, .55, 1.15)); camFrom = { ...cam }; } }
+  if (auto && !editing && k >= low) { if (out || (g.k < top * .87 && Math.min(k, top) > g.k * 1.35)) { goal = fitted(clamp(k * .94, low, top), b); camFrom = { ...cam }; } }        // a little smaller than would fit: room for the next few
   else if (touched.length && (auto || store.get('follow', false)) && !editing) { const inside = touched.some(x => { const v = x.v; return v.tx * g.k + g.x > 0 && (v.tx + v.pw) * g.k + g.x < W && v.ty * g.k + g.y > 0 && (v.ty + v.ph) * g.k + g.y < H; }); if (!inside) reveal(touched.slice(0, 40)); }
   else if (from === 'me' && sel && ids.has(sel) && ids.get(sel).v.on) reveal([ids.get(sel)]);
 }
@@ -834,15 +1095,17 @@ function drawText(f, x, y, room, ink, centred){
 }
 const noteX = (b, n) => b.dir < 0 ? b.v.x + b.v.pw - 6 - n.w : b.v.x + 6;
 const edgeX = b => map.root.columns ? b.v.x + b.v.pw - 6 - b.v.tag / 2 : b.dir < 0 ? b.v.x - 13 : b.v.x + b.v.pw + 13;            // where the "+12" of a folded branch sits
+function glow(b, k, t){                                  // the light behind a bubble that is new (green), changed (amber) or pointed at (blue); under all bubbles, so it covers nothing
+  const v = b.v, here = v.flash.point, age = (t - v.flash.t) / (here ? POINT : FLASH); if (age >= 1) { v.flash = null; return; }
+  const o = Math.max(6, 3.5 / k) * (here ? 1.4 + (GLIDE ? .7 * Math.sin((t - v.flash.t) / 170) : 0) : 1);
+  ctx.globalAlpha = here ? Math.min(.9, 5 * (1 - age)) : .75 * (1 - Math.max(0, age)); ctx.fillStyle = here ? look.accent : v.flash.fresh ? '#2da44e' : look.amber;
+  ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, Math.min(v.ph / 2, v.fs * 1.15) + o); ctx.fill(); ctx.globalAlpha = 1;
+}
 function drawBubble(b, k, t, solid = 1){
   const v = b.v, c = skin(b), letters = v.fs * k, r = Math.min(v.ph / 2, v.fs * 1.15);
   if (v.ph * k < 4) { ctx.fillStyle = c.edge; ctx.fillRect(v.x, v.y, v.pw, v.ph); return; }                     // far away: a coloured bar
   const writing = editing && b.id === editing.id;
-  if (v.flash) {
-    const age = (t - v.flash.t) / FLASH;
-    if (age >= 1) v.flash = null; else { const o = Math.max(6, 3.5 / k); ctx.globalAlpha = .75 * (1 - Math.max(0, age)); ctx.fillStyle = v.flash.fresh ? '#2da44e' : look.amber; ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, r + o); ctx.fill(); ctx.globalAlpha = 1; }
-  }
-  if (!writing) {
+  if (!writing || v.pics) {
     const e = hover === b ? 1.3 : .7;
     if (solid < 1) {                                     // a dragged bubble lets you see what is under it
       ctx.beginPath(); ctx.roundRect(v.x, v.y, v.pw, v.ph, r); ctx.fillStyle = c.fill; ctx.globalAlpha = solid; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = c.edge; ctx.lineWidth = 2 * e; ctx.stroke();
@@ -850,14 +1113,16 @@ function drawBubble(b, k, t, solid = 1){
       ctx.fillStyle = c.edge; ctx.beginPath(); ctx.roundRect(v.x - e, v.y - e, v.pw + 2 * e, v.ph + 2 * e, r + e); ctx.fill();
       if (c.fill !== c.edge) { ctx.fillStyle = c.fill; ctx.beginPath(); ctx.roundRect(v.x + e, v.y + e, v.pw - 2 * e, v.ph - 2 * e, r - e); ctx.fill(); }
     }
-    if (letters >= 3.2) {
+    if (v.pics) drawPictures(b, k, solid);
+    if (letters >= 3.2 && !writing) {
       if (b.check !== null) {
-        const s = v.fs * .92, x = v.x + v.px, y = v.y + v.py + (v.fs * LINE - s) / 2;
+        const s = v.fs * .92, x = v.x + v.px, y = v.y + v.top + (v.fs * LINE - s) / 2;
         ctx.strokeStyle = ctx.fillStyle = c.ink; ctx.lineWidth = v.fs * .09; ctx.beginPath(); ctx.roundRect(x, y, s, s, s * .22); ctx.stroke();
         if (b.check) { ctx.beginPath(); ctx.moveTo(x + s * .22, y + s * .52); ctx.lineTo(x + s * .43, y + s * .73); ctx.lineTo(x + s * .8, y + s * .27); ctx.stroke(); }
       }
+      if (v.marks || sought) for (const m of marked(b)) { ctx.globalAlpha = look.dark ? .42 : .34; ctx.fillStyle = m.found ? look.amber : '#2da44e'; ctx.fillRect(v.x + v.px + v.lead + m.x - 1.5, v.y + v.top + (m.i * LINE + .06) * v.fs, m.w + 3, v.fs * 1.24); ctx.globalAlpha = 1; }
       if (b.check) ctx.globalAlpha = .55;
-      drawText(v.set, v.x + v.px + v.lead, v.y + v.py, v.pw - 2 * v.px - v.lead - v.tag, c.ink, b.depth < 2 && !!c.fill); ctx.globalAlpha = 1;
+      drawText(v.set, v.x + v.px + v.lead, v.y + v.top, v.pw - 2 * v.px - v.lead - v.tag, c.ink, b.depth < 2 && !!c.fill && !long(b)); ctx.globalAlpha = 1;
     }
   }
   for (const n of v.notes) {
@@ -925,15 +1190,18 @@ function scene(target, cam, W, H, t){                   // draws everything that
     const row = new Map(), px = k * dpr;
     list = shown.filter(b => { if (b.v.ph * px > 1.5) return true; const lane = b.depth * 2 + (b.dir < 0), y = Math.round(b.v.y * px); if (row.get(lane) === y) return false; row.set(lane, y); return true; });
   }
-  const wires = new Map(), far = k < .12, r0 = map.root;                // lines first, all of one colour in one go
-  for (const b of list) {
-    if (!b.parent || b.free || (r0.columns && (b.depth < 3 || (grab && b === grab.b && grab.moved)))) continue;
-    const p = b.parent.v, v = b.v;
-    if (Math.max(p.x + p.pw, v.x + v.pw) < l || Math.min(p.x, v.x) > r || Math.max(p.y + p.ph, v.y + v.ph) < u || Math.min(p.y, v.y) > d) continue;       // the line is outside the window
-    const key = b.tone + (b.depth === 1 ? '+' : ''); let path = wires.get(key); if (!path) wires.set(key, path = new Path2D());
-    wire(path, p, v, far, b);
-  }
-  for (const [key, path] of wires) { const main = key.endsWith('+'); ctx.strokeStyle = look.tone[main ? key.slice(0, -1) : key].line; ctx.lineWidth = Math.max(main ? 2.8 : 1.8, .95 / k / dpr); ctx.stroke(path); }
+  const far = k < .12, r0 = map.root, lines = list => {                 // lines first, all of one colour in one go
+    const wires = new Map();
+    for (const b of list) {
+      if (!b.parent || b.free || (r0.columns && (b.depth < 3 || (grab && b === grab.b && grab.moved)))) continue;
+      const p = b.parent.v, v = b.v;
+      if (Math.max(p.x + p.pw, v.x + v.pw) < l || Math.min(p.x, v.x) > r || Math.max(p.y + p.ph, v.y + v.ph) < u || Math.min(p.y, v.y) > d) continue;       // the line is outside the window
+      const key = b.tone + (b.depth === 1 ? '+' : ''); let path = wires.get(key); if (!path) wires.set(key, path = new Path2D());
+      wire(path, p, v, far, b);
+    }
+    for (const [key, path] of wires) { const main = key.endsWith('+'); ctx.strokeStyle = look.tone[main ? key.slice(0, -1) : key].line; ctx.lineWidth = Math.max(main ? 2.8 : 1.8, .95 / k / dpr); ctx.stroke(path); }
+  };
+  lines(list);
   arrows = [];
   for (const b of linked) for (const to of b.to) if (typeof to !== 'string') {
     const a = front(b), c = front(to); if (a === c || !a.v.on || !c.v.on) continue;
@@ -941,10 +1209,18 @@ function scene(target, cam, W, H, t){                   // draws everything that
   }
   for (const g of ghosts) { const a = 1 - (t - g.t) / 160; if (a <= 0) continue; ctx.globalAlpha = a * .5; ctx.fillStyle = look.muted; ctx.beginPath(); ctx.roundRect(g.v.x, g.v.y, g.v.pw, g.v.ph, 12); ctx.fill(); ctx.globalAlpha = 1; }
   while (ghosts.length && t - ghosts[0].t >= 160) ghosts.shift();
-  const held = grab && grab.moved && grab.set, top = [];
+  const held = grab && grab.moved && grab.set, top = [], outside = v => v.x - v.w > r || v.x + v.w + 40 < l || v.y > d || v.y + v.h < u;
+  for (const b of list) if (b.v.flash && !outside(b.v)) glow(b, k, t);
   for (const b of list) {
-    const v = b.v; if (v.x - v.w > r || v.x + v.w + 40 < l || v.y > d || v.y + v.h < u) continue;
+    if (outside(b.v)) continue;
     inView++; if (held && held.has(b)) top.push(b); else drawBubble(b, k, t);
+  }
+  if (spot) {                                            // zoomed in on a branch: a veil over everything, and that branch once more on top of it
+    const lit = inSpot(); ctx.globalAlpha = .82; ctx.fillStyle = look.bg; ctx.fillRect(l, u, r - l, d - u); ctx.globalAlpha = 1;
+    lines(list.filter(b => lit.has(b) && lit.has(b.parent)));
+    for (const { from, to } of arrows) if (lit.has(front(from)) && lit.has(front(to))) drawArrow(front(from).v, front(to).v, false, k);
+    const near = list.filter(b => lit.has(b) && !outside(b.v) && !top.includes(b)); for (const b of near) if (b.v.flash) glow(b, k, t);
+    for (const b of near) drawBubble(b, k, t);
   }
   const drop = grab && grab.drop, carried = held && r0.columns;
   const mark = () => {                                  // where it will land
@@ -964,7 +1240,7 @@ function scene(target, cam, W, H, t){                   // draws everything that
 }
 function overlay(){                                     // the parts that are ordinary page elements, put in their place over the drawing
   const k = cam.k, b = ids.get(sel), at = (el, x, y) => { el.style.left = x + 'px'; el.style.top = y + 'px'; };
-  if (editing) { const v = views.get(editing.id); ed.style.transform = `translate(${cam.x + v.x * k}px,${cam.y + v.y * k}px) scale(${k})`; }
+  if (editing) { const v = views.get(editing.id); ed.style.transform = `translate(${cam.x + v.x * k}px,${cam.y + (v.y + v.top - v.py) * k}px) scale(${k})`; }
   const busyHands = editing || linking || (grab && grab.moved && !grab.sizing), on = b && b.v.on && !busyHands;
   for (const id of ['gsize', 'gwide', 'tools']) $(id).hidden = !on || (id === 'gwide' && !b.parent && !!map.root.columns);
   if (on) {
@@ -1006,13 +1282,13 @@ stage.addEventListener('wheel', e => {
 $('zin').onclick = () => zoomAt(W / 2, H / 2, cam.k * 1.25);
 $('zout').onclick = () => zoomAt(W / 2, H / 2, cam.k / 1.25);
 $('pct').onclick = () => zoomAt(W / 2, H / 2, 1);
-$('fit').onclick = () => fitAll();
+$('fit').onclick = wholeMap;
 const miniMove = e => { const r = mini.getBoundingClientRect(); auto = false; goal = null; const x = (e.clientX - r.left - mini.ox) / mini.k, y = (e.clientY - r.top - mini.oy) / mini.k; cam.x = W / 2 - x * cam.k; cam.y = H / 2 - y * cam.k; draw(true); };
 mini.addEventListener('pointerdown', e => { mini.setPointerCapture(e.pointerId); miniMove(e); });
 mini.addEventListener('pointermove', e => { if (mini.hasPointerCapture(e.pointerId)) miniMove(e); });
 
 // ================= 6. the mouse: select, drag, resize, connect =================
-let sel = 0, grab = null, linking = null, picked = null;         // picked: the arrow that was clicked
+let sel = 0, given = 0, grab = null, linking = null, picked = null;         // picked: the arrow that was clicked
 const fingers = new Map();
 const get = id => ids.get(id);
 
@@ -1021,14 +1297,14 @@ function pick(x, y){                                    // what is at this point
     const b = shown[i], v = b.v;
     if (x < v.x - v.w - 40 || x > v.x + v.w + 40 || y < v.y - 6 || y > v.y + v.h + 4) continue;
     if (b.folded && b.under && Math.abs(y - v.y - v.ph / 2) < 13 && Math.abs(x - edgeX(b)) < (map.root.columns ? v.tag / 2 : 24) && (map.root.columns || x <= v.x - 3 || x >= v.x + v.pw + 3)) return { b, part: 'fold' };
-    if (x > v.x - 3 && x < v.x + v.pw + 3 && y > v.y - 3 && y < v.y + v.ph + 3) return { b, part: b.check !== null && x < v.x + v.px + v.fs * 1.1 ? 'check' : 'bubble' };
+    if (x > v.x - 3 && x < v.x + v.pw + 3 && y > v.y - 3 && y < v.y + v.ph + 3) return { b, part: b.check !== null && x < v.x + v.px + v.fs * 1.1 && (!v.pics || y > v.y + v.top) ? 'check' : 'bubble' };
     for (let j = 0; j < v.notes.length; j++) { const n = v.notes[j], nx = noteX(b, n); if (x > nx && x < nx + n.w && y > v.y + n.y && y < v.y + n.y + n.h) return { b, part: 'note', i: j }; }
   }
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.lineWidth = 14 / cam.k;
   const a = arrows.find(a => ctx.isPointInStroke(a.path, x, y)); ctx.restore();
   return a ? { arrow: a } : null;
 }
-function select(id){ sel = id; picked = null; if (!editing) sink.focus({ preventScroll: true }); buildTools(); hint(); draw(); }
+function select(id){ sel = id; given = 0; picked = null; if (spot && id && !inSpot().has(get(id))) leaveSpot(false); if (!editing) sink.focus({ preventScroll: true }); buildTools(); hint(); draw(); }
 
 canvas.addEventListener('mousedown', e => e.preventDefault());                              // keeps the focus where it is
 canvas.addEventListener('pointerdown', e => {
@@ -1103,7 +1379,7 @@ canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
 canvas.addEventListener('dblclick', e => {
   const p = toMap(e), h = pick(p.x, p.y);
-  if (h && h.b && h.part === 'bubble') startEdit(h.b.id);
+  if (h && h.b && h.part === 'bubble') startEdit(h.b.id, false, e);
   else if (!h && map.root.columns && spotIn(p)) return;
   else if (!h) newBubble(1, map.root.kids.length, { at: [Math.round(p.x / 10) * 10, Math.round(p.y / 10) * 10], loose: true });     // a thought that has no place yet
 });
@@ -1240,22 +1516,27 @@ for (const [el, what] of [[$('gsize'), 'size'], [$('gwide'), 'width']]) {
 
 // ================= 7. writing in a bubble =================
 let editing = null;                                     // { id, before }, and for a bubble that is not in the file yet: fresh, draft, parent, index
-function openEditor(b, value, pickAll){
-  const d = Math.min(b.depth, 3), c = skin(b), fs = FS[d] * b.size, width = widthFor(b);
-  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * 1.15 + 'px', background: c.fill || look.bg, borderColor: c.fill ? c.edge : look.faint, color: c.ink, caretColor: c.ink,
-    width: width ? width + 'px' : 'max-content', maxWidth: width ? 'none' : roomFor(b, fs) + fs * 1.72 + 'px', textAlign: b.depth < 2 && c.fill ? 'center' : 'left' });
+function fitEditor(b){                                   // the editor looks like the bubble will, also while the text grows
+  const d = rank(b), c = skin(b), fs = FS[d] * b.size, width = widthFor(b), pic = framed(b, fs, width), room = roomFor(b, fs) + fs * 1.72;         // under a picture only the words are written in the editor: the bubble itself is drawn
+  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * (pic ? .4 : 1.15) + 'px', background: pic ? 'transparent' : c.fill || look.bg, borderColor: pic ? 'transparent' : c.fill ? c.edge : look.faint, color: c.ink, caretColor: c.ink,
+    width: width ? width + 'px' : 'max-content', maxWidth: width ? 'none' : (pic ? Math.max(room, pic.w) : room) + 'px', minWidth: pic && !width ? pic.w + 'px' : '', textAlign: b.depth < 2 && c.fill && !long(b) ? 'center' : 'left' });
+  return pic;
+}
+function openEditor(b, value, pickAll, at){
   ed.textContent = value; ed.hidden = false; refresh(); overlay();
-  if (fs * cam.k < 8) { auto = false; lookAt(midX(b), midY(b), 14 / fs); } else reveal([b]);
+  const fs = b.v.fs, here = at && document.caretRangeFromPoint ? document.caretRangeFromPoint(at.clientX, at.clientY) : null;          // before the view moves
   ed.focus({ preventScroll: true });
   const s = getSelection(); s.selectAllChildren(ed); if (!pickAll) s.collapseToEnd();
+  if (here && ed.contains(here.startContainer)) { s.removeAllRanges(); s.addRange(here); }                   // where you double-clicked
+  if (fs * cam.k >= 8) reveal([b]); else { auto = false; if (tooTall(b)) followCaret(14 / fs); else lookAt(midX(b), midY(b), Math.min(14 / fs, Math.max(READ / fs, fitK(bounds([b]))))); }
   $('note').hidden = true; hint(); draw();
 }
-function measureEditor(b){ const v = b.v, d = Math.min(b.depth, 3); v.key = null; v.fs = FS[d] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = v.tag = 0; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight || v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
-function startEdit(id, pickAll = false){
+function measureEditor(b){ const pic = fitEditor(b), v = b.v; v.key = null; v.fs = FS[rank(b)] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = v.tag = 0; v.pics = pic && pic.list; v.top = pic ? pic.h : v.py; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight ? ed.offsetHeight + v.top - v.py : v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
+function startEdit(id, pickAll = false, at = null){
   if (editing) commit();
   const b = get(id); if (!b) return;
-  sel = id; picked = null; editing = { id, before: b.text };
-  openEditor(b, b.text.replace(/<br\s*\/?>/gi, '\n'), pickAll);
+  sel = id; picked = null; editing = { id, before: wordsOf(b.text) };
+  openEditor(b, editing.before.replace(/<br\s*\/?>/gi, '\n'), pickAll, long(b) ? at : null);
 }
 function newBubble(parent, nth, extra = {}){
   if (editing) commit();
@@ -1268,24 +1549,26 @@ function newBubble(parent, nth, extra = {}){
 const cleaned = t => t.replace(/\u00a0/g, ' ').replace(/<!--/g, '‹!--').trim().split('\n').map(s => s.trim()).join('<br>');
 function typed(b, s){                                   // options may be typed too: "Lactate {red}"
   const o = readLine(bubble(), s);
-  b.text = o.text; for (const k of ['color', 'star', 'size', 'width', 'check', 'columns']) if (o[k]) b[k] = o[k];
+  b.text = withWords(b.text, o.text); for (const k of ['color', 'star', 'size', 'width', 'check', 'columns']) if (o[k]) b[k] = o[k];
   if (o.toNames.length) { const find = finder(all); b.to = [...b.to, ...o.toNames.map(n => find(n) || n)]; b.toNames = []; }
   b.dirty = true;
 }
 function commit(){
   const e = editing, s = cleaned(ed.innerText); if (!e) return;
   editing = null; ed.hidden = true; sink.focus({ preventScroll: true });
-  const { id, parent, index: i, extra } = e;
+  const { id, parent, index: i, extra } = e, kept = e.fresh ? withWords(e.draft.text, '') : '';                          // kept: the pictures that were pasted in a new bubble
   if (e.fresh) {
     const p = get(parent); if (p) p.kids = p.kids.filter(c => c.id !== id);
-    if (s) change(m => {
-      const p = get(parent) || m.root, b = bubble({ id, ...extra });
+    if (s || kept) change(m => {
+      const p = get(parent) || m.root, b = bubble({ id, ...extra, text: kept });
       if (p.id === 1 && i < p.kids.length && !extra.loose) freezeSides();
       typed(b, s); if (p.src && p.folded !== undefined) { const was = readLine(bubble(), p.raw); if (was.folded) p.dirty = true; }
       p.folded = false; insert(p, i, b);
     }); else { views.delete(id); sel = parent === 1 && extra.at ? 0 : parent; refresh(); }
-  } else if (s && s !== e.before) change(() => { const b = get(id); if (!b) return false; typed(b, s); });
-  else refresh();
+  } else if (s !== e.before && (s || (get(id) && apart(get(id).text).pics.length))) {
+    let clash = false; change(() => { const b = get(id); if (!b) return false; const words = wordsOf(b.text), both = words === e.before ? { text: s } : together(e.before, s, words); clash = !!both.clash; typed(b, both.text); });
+    if (clash) toast('The AI changed the same words while you were writing: yours were kept');
+  } else refresh();
   buildTools(); hint();
 }
 function cancelEdit(){ ed.textContent = editing.fresh ? '' : editing.before; commit(); }
@@ -1296,6 +1579,8 @@ function brotherOf(id){
   newBubble(b.parent.id, b.parent.kids.indexOf(b) + 1, b.free ? { loose: true, at: b.at && [b.at[0], b.at[1] + Math.round((b.v.h + 14) / 10) * 10] } : b.parent.id === 1 && !b.at ? { side: b.where } : {});
 }
 ed.addEventListener('input', () => { if (editing) refresh(); });
+document.addEventListener('selectionchange', () => { const b = editing && !ed.hidden && document.activeElement === ed && get(editing.id); if (b) tally(); if (b && tooTall(b)) followCaret(); });
+stage.addEventListener('scroll', () => { if (!stage.scrollTop && !stage.scrollLeft) return; stage.scrollTop = stage.scrollLeft = 0; followCaret(); });          // the browser wants to scroll to the cursor by itself: here the view moves instead
 ed.addEventListener('keydown', e => {
   if (e.isComposing) return;
   const id = editing && editing.id;
@@ -1329,19 +1614,55 @@ function moveInRow(id, step){
 }
 function addLines(id, s){                               // pasted or dictated text: a bubble per line, indented lines one level deeper
   const lines = lf(s).split('\n').filter(x => x.trim()); if (!lines.length) return;
-  const made = parse(lines.map(x => BULLET.test(x) ? x : x.replace(/^(\s*)#*\s*/, '$1- ')).join('\n')).root.kids, first = nextId;
+  const made = parse(lines.map(x => /^\s*[-*+]\s/.test(x) ? x : x.replace(/^(\s*)#*\s*/, '$1- ')).join('\n')).root.kids, first = nextId;
   const number = b => { b.id = nextId++; b.kids.forEach(number); }; made.forEach(number);
   const copy = b => bubble({ ...b, kids: b.kids.map(copy), to: b.toNames, notes: [...b.notes], after: [], v: null });
   change(m => { const p = get(id) || m.root; if (p.folded) { p.folded = false; p.dirty = true; } for (const b of made.map(copy)) insert(p, p.kids.length, b); });
   select(first);
 }
-function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2200); }
+// A pasted picture becomes a file next to the map, in the folder images; one that is there already is only linked. It gets a bubble
+// under the selected one (next to it when that is a picture too), or it goes in the bubble you are writing in.
+async function keepPicture(file){                       // what the server made of it, or { error }: why not
+  const named = !(file.name === 'image.png' && Date.now() - file.lastModified < 5000);         // a screenshot has no name of its own
+  if (!/^image\/(png|jpeg|gif|webp|svg\+xml|bmp|avif)$/.test(file.type)) return { error: file.name + (/^image\//.test(file.type) ? ' cannot be shown: save it as .png first' : ' is not a picture') };
+  if (file.size > 50e6) return { error: 'This picture is larger than 50 MB' };
+  try {
+    const r = await fetch('__paste' + (named ? `?name=${encodeURIComponent(file.name)}&time=${file.lastModified}` : ''), { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
+    if (r.status === 204) return { error: 'Close MD Viewer and open it again first: then you can paste pictures' };
+    const d = await r.json(); if (r.status !== 200) return { error: 'The picture could not be saved: ' + d.error };
+    await ready(d.code); return d;
+  } catch { return { error: 'The picture could not be saved' }; }
+}
+const told = list => {                                  // what became of what was pasted, in one line
+  const row = (what, on) => on.length ? what + on.map(d => d.path).join(', ') : '', good = list.filter(d => !d.error);
+  return [row('Saved as ', good.filter(d => d.new)), row('Linked to ', good.filter(d => !d.new)), ...new Set(list.filter(d => d.error).map(d => d.error))].filter(Boolean).join(' · ');
+};
+async function pastePictures(files){
+  const into = editing ? editing.id : 0, all = []; let from = sel || 1;
+  for (const f of files) all.push(await keepPicture(f));
+  const got = all.filter(d => !d.error); toast(told(all), got.length < all.length ? 5000 : 3000); if (!got.length) return;
+  const codes = got.map(d => d.code), first = nextId;
+  if (into && editing && editing.id === into && editing.fresh) { editing.draft.text = [editing.draft.text, ...codes].filter(Boolean).join(' '); refresh(); }          // it goes into the file with the bubble
+  else if (into && get(into)) change(() => { const b = get(into); if (!b) return false; b.text = [b.text, ...codes].join(' '); b.dirty = true; });
+  else {
+    if (into) from = ids.has(sel) ? sel : 1;
+    nextId += codes.length; if (!editing) sel = first;
+    change(m => {
+      const s = get(from) || m.root, beside = s.depth > 0 && !s.free && !s.at && !s.kids.length && apart(s.text).pics.length, p = beside ? s.parent : s, i = beside ? p.kids.indexOf(s) + 1 : p.kids.length;
+      if (p.folded) { p.folded = false; p.dirty = true; } if (p.id === 1 && i < p.kids.length) freezeSides();
+      codes.forEach((text, n) => insert(p, i + n, bubble({ id: first + n, text })));
+    });
+    if (!editing) select(first);
+  }
+}
+function takePictures(id){ change(() => { const b = get(id); if (!b) return false; b.text = wordsOf(b.text); b.dirty = true; }); toast('The file is still in the folder'); }
+function toast(msg, ms = 2200){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), ms); }
 
 // ----- the small toolbar at the selected bubble -----
 const icon = d => `<svg width="15" height="15" viewBox="0 0 14 14" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 function buildTools(){
   const b = get(sel), T = $('tools'); if (!b || editing) return;
-  const now = [b.id, b.color, b.star, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, !!map.root.columns, look.dark].join(); if (T.now === now) return;
+  const both = apart(b.text).pics.length > 0 && !!wordsOf(b.text), now = [b.id, b.color, b.star, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, !!map.root.columns, look.dark, !!spot && spot.ids.includes(b.id), both].join(); if (T.now === now) return;
   T.now = now; T.replaceChildren();
   const add = (html, title, run, on, cls) => { const x = document.createElement('button'); x.innerHTML = html; x.title = title; x.setAttribute('aria-label', title); if (cls) x.className = cls; if (on !== undefined) x.setAttribute('aria-pressed', on); x.onclick = run; T.append(x); };
   const line = () => T.append(document.createElement('i')), id = b.id;
@@ -1355,10 +1676,12 @@ function buildTools(){
   line();
   add(icon('M2.5 11.5l8-8M5 3h6v6'), 'Arrow to another bubble', () => { linking = { from: id }; stage.style.cursor = 'crosshair'; hint(); draw(); });
   add(icon('M2 2.8h10v6.7H7L4 12V9.5H2z'), 'Comment for the AI (Ctrl+M)', () => openNote(id, -1));
+  if (b.parent) add(icon('M6 1.8a4.2 4.2 0 100 8.4 4.2 4.2 0 000-8.4M9.1 9.1l3.3 3.3'), 'Zoom in on this branch, and back (Space)', () => zoomHere(id), !!spot && spot.ids.includes(id));
   if (b.kids.length && b.parent) add(icon(b.folded ? 'M7 4.2v5.6M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z' : 'M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z'), b.folded ? 'Show what is under it' : 'Hide what is under it', () => toggleFold(id));
   if (b.at || b.shift) add(icon('M11.5 7A4.5 4.5 0 112.8 5M2.5 2v3.2h3.2'), b.free ? 'Park it below the ' + (map.root.columns ? 'columns' : 'map') : 'Let the app place it again', () => change(() => { const b = get(id); if (!b) return false; b.at = b.shift = null; b.dirty = true; }));
   if (b.free) add(icon('M5.8 8.2l2.4-2.4M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5'), map.root.columns ? 'Make it a column (or drag it into one)' : 'Connect it to the middle (or drag it onto a bubble)', () => change(() => { const b = get(id); if (!b) return false; if (b.parent.kids.slice(b.parent.kids.indexOf(b) + 1).some(c => !c.free)) freezeSides(); b.loose = false; b.at = b.shift = null; b.dirty = true; }));
   else if (b.parent) add(icon('M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5M4 2v1.6M2 4h1.6M10 12v-1.6M12 10h-1.6'), 'Detach: make it a loose bubble', () => detach(id));
+  if (both) add(icon('M1.8 2.8h10.4v8.4H1.8zM5 5l4 4M9 5L5 9'), 'Take the picture out, keep the words', () => takePictures(id));
   if (b.parent) add(icon('M2.5 4h9M5.5 4V2.3h3V4M3.7 4l.6 7.7h5.4l.6-7.7'), 'Remove (Delete)', () => remove(id));
 }
 
@@ -1398,14 +1721,14 @@ function goTo(b){                                       // select it and bring i
   const folded = []; for (let p = b.parent; p; p = p.parent) if (p.folded) folded.push(p.id);
   if (folded.length) change(() => { for (const id of folded) { const p = get(id); if (p) { p.folded = false; p.dirty = true; } } });
   b = get(b.id); select(b.id); const k = Math.max(cam.k, 11 / b.v.fs); auto = false;
-  if (k > cam.k * 1.02) lookAt(midX(b), midY(b), k); else { reveal([b]); if (goal) startMove(); draw(); }
+  if (tooTall(b)) { const at = marked(b)[0]; showPart(b, at ? b.v.ty + b.v.top + (at.i + .5) * LINE * b.v.fs : null, k); } else if (k > cam.k * 1.02) lookAt(midX(b), midY(b), k); else { reveal([b]); if (goal) startMove(); draw(); }
 }
 
 // ----- find -----
 let hits = [];
 window.openFind = () => { if (editing) commit(); $('find').hidden = false; $('fq').focus(); $('fq').select(); search(); };
-function closeFind(){ $('find').hidden = true; hits = []; sink.focus({ preventScroll: true }); draw(); }
-function search(){ const q = norm($('fq').value); hits = q ? all.filter(b => norm(b.text).includes(q) || b.notes.some(n => norm(n).includes(q))) : []; $('fn').textContent = !q ? '' : hits.length ? `${hits.length} found` : 'none'; draw(); }
+function closeFind(){ $('find').hidden = true; hits = []; sought = ''; sink.focus({ preventScroll: true }); draw(); }
+function search(){ const q = sought = norm($('fq').value); hits = q ? all.filter(b => norm(b.text).includes(q) || b.notes.some(n => norm(n).includes(q)) || apart(b.text).pics.some(p => norm(decoded(p.path)).includes(q))) : []; $('fn').textContent = !q ? '' : hits.length ? `${hits.length} found` : 'none'; draw(); }
 function stepFind(d){ if (!hits.length) return; const i = hits.findIndex(b => b.id === sel), n = (i < 0 ? (d > 0 ? 0 : hits.length - 1) : i + d + hits.length) % hits.length, q = document.activeElement === $('fq'); goTo(hits[n]); search(); $('fn').textContent = `${n + 1} of ${hits.length}`; if (q) $('fq').focus(); }
 $('fq').addEventListener('input', search);
 $('fq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); } });
@@ -1413,6 +1736,7 @@ $('fnext').onclick = () => stepFind(1); $('fprev').onclick = () => stepFind(-1);
 $('cut').onclick = () => { if (picked) { const { from, to } = picked; picked = null; connect(from, to); } };
 
 // ================= 9. the keyboard =================
+function zoomHere(id){ if (spot && (!id || spot.ids.includes(id))) leaveSpot(); else if (id > 1) zoomOn([id]); else if (id) wholeMap(); }        // Space: zoom in on this branch, and back
 function stepTo(key){                                   // the nearest bubble in the direction of the arrow key
   const s = get(sel) || map.root; if (!get(sel)) return select(1);
   const [ux, uy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key]; let best = null, least = Infinity;
@@ -1425,7 +1749,7 @@ document.addEventListener('keydown', e => {
   if (key === 'F11' && shell) { e.preventDefault(); $('full').click(); return; }
   if (mod && !e.altKey) {
     const c = key.toLowerCase();
-    const run = c === 'f' ? openFind : c === '0' ? () => fitAll() : c === '+' || c === '=' ? () => $('zin').click() : c === '-' ? () => $('zout').click()
+    const run = c === 'f' ? openFind : c === '0' ? wholeMap : c === '+' || c === '=' ? () => $('zin').click() : c === '-' ? () => $('zout').click()
       : c === 'm' && !typing ? () => { const id = sel || 1; openNote(id, -1); } : editing || typing ? null
       : c === 'z' ? () => e.shiftKey ? travel(redo, undo) : travel(undo, redo) : c === 'y' ? () => travel(redo, undo) : null;
     if (run) { e.preventDefault(); run(); }
@@ -1433,22 +1757,26 @@ document.addEventListener('keydown', e => {
   }
   if (editing || typing) return;
   if (key === 'Escape') {
-    if (linking) { linking = null; stage.style.cursor = ''; hint(); draw(); } else if (!$('find').hidden) closeFind(); else if (sel || picked) select(0); else if (shell && shell.isFullscreen()) shell.toggleFullscreen();
+    if (linking) { linking = null; stage.style.cursor = ''; hint(); draw(); } else if (!$('find').hidden) closeFind(); else if (spot) leaveSpot(); else if (sel || picked) select(0); else if (shell && shell.isFullscreen()) shell.toggleFullscreen();
     return;
   }
   if (e.target !== sink && e.target !== document.body) return;                               // a button has the focus
   if (picked && (key === 'Delete' || key === 'Backspace')) { e.preventDefault(); $('cut').click(); return; }
   if (key.startsWith('Arrow')) { e.preventDefault(); const s = get(sel); if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown' || (map.root.columns && s && s.depth === 1))) moveInRow(sel, key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1); else stepTo(key); return; }
   if (key === 'Tab') { e.preventDefault(); childOf(sel || 1); return; }
+  if (key === ' ' && !mod) { e.preventDefault(); if (!e.repeat) zoomHere(sel); return; }
   if (!sel) return;
   if (key === 'Enter') { e.preventDefault(); brotherOf(sel); }
   else if (key === 'F2') { e.preventDefault(); startEdit(sel); }
   else if (key === 'Delete' || key === 'Backspace') { e.preventDefault(); remove(sel); }
-  else if ((key.length === 1 && key !== ' ' && (!mod || e.getModifierState('AltGraph'))) || key === 'Dead') startEdit(sel, true);        // typing replaces the text, like in a spreadsheet
+  else if ((key.length === 1 && key !== ' ' && (!mod || e.getModifierState('AltGraph'))) || key === 'Dead') startEdit(sel, !long(get(sel)));        // typing replaces the text, like in a spreadsheet; but in a long text you write on at the end
 });
 document.addEventListener('paste', e => {
-  if (editing || (e.target.closest && e.target.closest('#note, #find'))) return;
-  const t = e.clipboardData.getData('text/plain'); e.preventDefault(); if (t.trim()) addLines(sel || 1, t);
+  if (e.target.closest && e.target.closest('#note, #find')) return;
+  const t = e.clipboardData.getData('text/plain'), files = [...e.clipboardData.files];
+  if (files.length && !t.trim()) { e.preventDefault(); if (map) pastePictures(files); return; }                    // with text and a picture of it (Excel, Word) it is the text that counts
+  if (editing) return;
+  e.preventDefault(); if (t.trim()) addLines(sel || 1, t); else toast('There is no text and no picture to paste');
 });
 for (const type of ['copy', 'cut']) document.addEventListener(type, e => {
   const b = get(sel); if (editing || !b || (e.target.closest && e.target.closest('#note, #find'))) return;
@@ -1460,11 +1788,20 @@ sink.addEventListener('input', () => { const t = sink.value; sink.value = ''; if
 
 // ================= 10. the header, the app around it, and the start =================
 function hint(){
+  tally();
   const b = get(sel), cols = map && map.root.columns;
   $('hint').textContent = linking ? 'Click the bubble the arrow should point to (Esc: cancel)'
     : editing ? 'Enter: done · Tab: done, and a bubble under it · Shift+Enter: new line · Esc: cancel'
-    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : cols && b.parent ? `Type to rewrite · Tab: bubble under it · Enter: the next one · drag to move${b.depth > 1 ? ' (more to the right: one level deeper)' : ''}, or out of the columns to put it aside` : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Ctrl+M: comment for the AI' : 'Tab: first bubble · double-click an empty spot: loose bubble')
+    : spot ? 'Zoomed in on this branch · Space or Esc: back · Ctrl+0: the whole map'
+    : b && b.v.pics && b.parent ? `Type to write under the picture · Space: fill the window with it · drag its side ${cols ? 'to make the column wider' : 'or corner to make it larger'} · Enter: ${cols ? 'the next one' : 'bubble next to it'}`
+    : b && long(b) ? 'Double-click where you want to write · type to go on at the end · drag its side to make it wider or narrower · Tab: bubble under it'
+    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : cols && b.parent ? `Type to rewrite · Tab: bubble under it · Enter: the next one · drag to move${b.depth > 1 ? ' (more to the right: one level deeper)' : ''}, or out of the columns to put it aside` : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Space: zoom in · Ctrl+M: comment for the AI' : 'Tab: first bubble · double-click an empty spot: loose bubble')
     : 'Click a bubble, or double-click it to write in it · double-click an empty spot for a loose bubble · scroll to zoom, drag to move';
+}
+function tally(){                                       // the words in what is selected, counted like Word does; of a heading: what is under it
+  const b = get(sel), words = t => (plain(t).match(/\S+/g) || []).length, under = b => b.kids.reduce((n, c) => n + words(written(c)) + under(c), 0);
+  const s = editing && !ed.hidden ? getSelection() : null, part = s && ed.contains(s.anchorNode) ? s.toString() : '';          // a few words marked in the text itself
+  const n = part ? words(part) : b ? b.kids.length ? under(b) : words(written(b)) : 0; $('count').textContent = n ? `· selected: ${n.toLocaleString()} word${n === 1 ? '' : 's'}` : '';
 }
 function status(){
   const n = all.filter(b => !b.draft).length - 1, c = all.reduce((s, b) => s + b.notes.length, 0), now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -1508,7 +1845,7 @@ function applyFont(){ family = store.get('font', '') || 'system-ui,"Segoe UI",sa
 
 // Hooks the tab shell calls.
 window.flushSave = async () => { if (editing) commit(); for (let i = 0; i < 200 && (pending.length || saving !== null); i++) await new Promise(r => setTimeout(r, 25)); };
-window.onTabShown = () => { const first = !W; resize(); if (map && first) showStart(); draw(); sink.focus({ preventScroll: true }); lookNow(); };
+window.onTabShown = () => { const first = !W; resize(); if (map && first) showStart(); draw(); sink.focus({ preventScroll: true }); lookNow(); checkArt(); };
 window.onTabHidden = () => { if (editing) commit(); if (asking) asking.abort(); };
 window.onSetting = (k, v) => { SETTINGS[k] = v; if (k === 'theme') applyTheme(); if (k === 'font') applyFont(); if (k === 'follow') $('follow').setAttribute('aria-pressed', v); };
 addEventListener('dragover', e => e.preventDefault());                                       // dropping a file must never navigate the app away from itself
@@ -1519,8 +1856,8 @@ addEventListener('pagehide', () => {
   if (pending.length) navigator.sendBeacon('__save', new Blob([JSON.stringify({ text, base: version })], { type: 'application/json' }));
   navigator.sendBeacon('__bye');
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { draw(); lookNow(); } });
-new ResizeObserver(() => { if (resize()) { if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { draw(); lookNow(); checkArt(); } });
+new ResizeObserver(() => { if (resize()) { if (map && auto && spot) fitSpot(true); else if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
 
 applyTheme(); applyFont(); resize(); watch();
 sink.focus({ preventScroll: true });

@@ -137,6 +137,7 @@ window.tabInfo = (id, info) => {
   if (id === active) setTitle();
 };
 window.showDropZone = () => $('drop').classList.add('on');
+window.say = msg => { const t = tabs.get(active); if (t && t.frame.contentWindow.toast) t.frame.contentWindow.toast(msg, 6000); };
 
 // ---------- tabs ----------
 function setTitle(){
@@ -695,14 +696,16 @@ def main():
 
 
 def bind_drop(window, tabs):
-    """Files dropped on the window open as tabs."""
+    """Files dropped on the window open as tabs. Not pictures: opened as text, one save would spoil them."""
     try:
         from webview.dom import DOMEventHandler
 
         def on_drop(e):
             for f in (e.get("dataTransfer") or {}).get("files") or []:
                 full = f.get("pywebviewFullPath")
-                if full and os.path.isfile(full):
+                if full and os.path.splitext(full)[1].lower() in (*mdview.PICTURES, ".tif", ".tiff", ".heic", ".ico"):
+                    window.evaluate_js("say('To put a picture in a document or a mind map: copy it (Ctrl+C) and paste it there (Ctrl+V)')")
+                elif full and os.path.isfile(full):
                     tabs.open(full)
 
         window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)

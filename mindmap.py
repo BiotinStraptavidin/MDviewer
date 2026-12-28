@@ -12,6 +12,7 @@ The map view (mapview.html) reads and writes the same format; keep the two in st
 Run "py mindmap.py help" for the commands.
 """
 import bisect
+import functools
 import os
 import re
 import sys
@@ -26,6 +27,9 @@ COMMENT = re.compile(r"<!--.*?-->", re.S)
 NOTE = re.compile(r'^<!--\s*NOTE FOR AI(?:\s*\(about "[^"]*"\))?\s*:?\s*(.*?)\s*-->$', re.S)
 BULLET = re.compile(r"^(\s*)([-*+]|\d{1,3}[.)])(?:\s+(.*))?$", re.S)
 RULE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
+PICTURE = re.compile(r"""!\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)""")
+PICTURES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+            ".svg": "image/svg+xml", ".bmp": "image/bmp", ".avif": "image/avif"}  # what MD Viewer can show
 
 HELP = """Change a mind map without reading or rewriting it. One command per line; several per call is fine.
 
@@ -42,30 +46,45 @@ HELP = """Change a mind map without reading or rewriting it. One command per lin
   move Monocytes > Innate immunity           hang a bubble (and all under it) under another one
   move Monocytes before Neutrophils          or: after, up, down, left, right (side of the middle; in columns one place along)
   loose Low counts                           detach it (connect it again with: move Low counts > T cells)
-  rename Low counts > Lymphopenia
+  rename Low counts > Lymphopenia            a new text in the place of the old one
+  change Abstract: two units > three units   only these words, in the text of Abstract or under it (nothing after the > takes them
+                                             out; change all: IL6 > IL-6 does it everywhere)
+  change Abstract: A simple ... risk. > Text the same, for all from the first of these words to the last
+  append Abstract: One more sentence.        put it at the end of that text
+  add Results: ![Survival](figures/km.png)   a picture with a description; the file is in the folder of the map or below it
+  picture Results: figures/km.png            put it in a bubble that is there, above its words (or another one in its place; none: out)
   del Low counts
   size Neutrophils 1.5                       or: bigger, smaller, normal
   width Neutrophils 300                      or: auto
   color Neutrophils red                      red orange yellow green teal blue purple pink grey, or auto
   star Neutrophils                           make it stand out (unstar)
+  tick Send the draft                        tick its box (untick; [ ] in front of a new bubble gives it one)
   link Glutamine > Neutrophils               arrow between two bubbles (unlink)
   nudge Neutrophils 60,-40                   shift it right 60 and up 40 from where the app puts it
   at Neutrophils 400,-200                    pin it 400 right of and 200 above its parent (or: auto)
   fold T cells                               hide what is under it (unfold); fold all, unfold all
   done Neutrophils                           clear the user's comments on it (done all)
-  undo                                       take back the last call
+  undo                                       take back the last call (undo 3: the last three)
+  zoom T cells                               fill the window with this branch and dim the rest (zoom all: the whole map again)
+  point Low counts                           light it up for a few seconds, and bring it into view
   EOF
 
   py mindmap.py [file] show [bubble] [depth]   print the map or one branch; without commands: an overview
   py mindmap.py [file] find lactate            where a word is used
+  py mindmap.py [file] words [bubble]          how many words, per part
   py mindmap.py [file] check                   size of the map on screen, what overlaps, what is placed by hand
   py mindmap.py [file] snapshot [out.png]      a picture of the whole map as the user sees it
   py mindmap.py new "Title" [file.map.md]      make a new map
   py mindmap.py open [file.map.md]             show it in MD Viewer
 
+A bubble can hold a whole text, like an abstract: write it on one line, <br> starts a new line in it, **bold** makes a heading.
+A picture (png, jpg, gif, webp, svg) shows up again by itself when its file is saved again. size and width make it larger, zoom fills
+the window with it.
+
 Several bubbles at once: Lactate | Glutamine, all, loose, level 2 (1: the main branches), X/* (right under X), X/** (everything
-under X). A name may be shortened when it stays clear; when two bubbles have the same name, write Parent > Name; "title" is the
-one in the middle. Options work in new lines too: {green star size=1.5 width=300 folded loose to="Other bubble"}."""
+under X), *Ben* (everything with Ben in it). A name may be shortened when it stays clear, also without the number in front; when two
+bubbles have the same name, write Parent > Name; "title" is the one in the middle, "this" the one the user has selected in the app:
+star this, add this: one | two. Options work in new lines too: {green star size=1.5 width=300 folded loose to="Other bubble"}."""
 
 
 # ---------- the file format ----------
@@ -94,18 +113,94 @@ class Map:
     def __init__(self):
         self.lead = []  # lines before the first bubble (the guide, front matter)
         self.root = Bubble(mark="# ")
+        self.hidden = set()  # folded in this very call: they stay folded, also when something is put under them
+        self.selected = None  # what the user has selected in the app, when a command says "this"
 
     def all(self):
         return list(self.root.branch())
 
 
+def apart(text):
+    """A bubble's text in two: its pictures, as [(description, path, the rest of the code)], and its words.
+    ![Survival](figures/km.png) is a file next to the map. A picture on the web is not shown: it stays a link among the words."""
+    if "![" not in text:
+        return [], text
+    pictures = []
+
+    def take(m):
+        path = (m[2] or m[3] or "").strip()
+        if not path or re.match(r"[a-z][a-z0-9+.-]+:", path, re.I):
+            return m[0]
+        pictures.append((m[1].strip(), path, m[0][2 + len(m[1]):]))
+        return "\x01"
+
+    rest = PICTURE.sub(take, text)
+    if not pictures:
+        return [], text
+    rest = re.sub(r"\[\s*\x01\s*\]\([^()\s]*\)", "\x01", rest)  # a picture that is a link too
+    rest = re.sub(r"(?:\s|<br\s*/?>)*\x01(?:\s|\x01|<br\s*/?>)*", lambda m: "<br>" if "<br" in m[0].lower() else " ", rest, flags=re.I)
+    return pictures, re.sub(r"^(?:\s|<br\s*/?>)+|(?:\s|<br\s*/?>)+$", "", rest, flags=re.I)
+
+
+def shown(text):
+    """The words of a bubble. Under a picture without any words, that is its description."""
+    pictures, words = apart(text)
+    return words or " ".join(d for d, _, _ in pictures if d)
+
+
+def with_words(text, words):
+    """The same pictures, with these words under them. A description that stood there as the words gives way to them."""
+    pictures, old = apart(text)
+    return " ".join([f"![{d if old else ''}{rest}" for d, _, rest in pictures] + [words] * bool(words))
+
+
+def decoded(path):
+    """A path as it is written in a file (my%20figure.png), as Windows knows it."""
+    if "%" in path:
+        from urllib.parse import unquote
+        path = unquote(path)
+    return path.replace("\\", "/")
+
+
+def pictures_of(b):
+    return [decoded(path) for _, path, _ in apart(b.text)[0]]
+
+
+def picture(path, description=""):
+    """The code for a picture in a file."""
+    return f"![{description}](<{path}>)" if re.search(r"[\s()]", path) else f"![{description}]({path})"
+
+
 def plain(text):
-    """A bubble's text without Markdown marks, on one line: its name."""
+    """A bubble's text without Markdown marks, on one line: its name. A picture without words is called after its file."""
+    if "![" in text:
+        pictures, words = apart(text)
+        if pictures:
+            return plain(words or " ".join(d for d, _, _ in pictures)) or ", ".join(decoded(p).rsplit("/", 1)[-1] for _, p, _ in pictures)
     return re.sub(r"\s+", " ", re.sub(r"[*_`\"]", "", re.sub(r"<br\s*/?>", " ", text, flags=re.I))).strip()
 
 
 def norm(text):
-    return plain(text).lower()
+    name = plain(text).lower()
+    return re.sub(r"[*_`\"]", "", name) if "![" in text else name
+
+
+LONG = 70  # longer than this is a text to read, not a name
+
+
+def words_in(text):
+    """Counted like Word does, and so like a journal does. The name of a picture file is not a word."""
+    return len(plain(shown(text)).split())
+
+
+def brief(text):
+    """A text for an answer: of a long one only the first words, and how many there are."""
+    name = plain(text)
+    return name if len(name) <= LONG else f"{name[:46].rsplit(' ', 1)[0].rstrip(' ,.;:(')}… ({words_in(name)} words)"
+
+
+def called(b):
+    return brief(b.text)
 
 
 def number(value):
@@ -413,22 +508,86 @@ def alike(a, b):
     return 2 * same / (len(a) + len(b))
 
 
+GREEK = dict(zip("αβγδεζηθικλμνξοπρστυφχψως", (
+    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega sigma").split()))
+LATIN = dict(zip("αβγδεζηθικλμνξοπρστυφχψως", "abgdezhtiklmnxoprstufcpos"))  # how they are typed: NF-kB, IL-1b
+SMALL = {"the", "a", "an", "of", "de", "het", "een", "van"}
+ENDINGS = {"", "s", "es", "e", "d", "ed", "en", "ing", "ion", "ions", "ation", "ive", "ory", "al", "ly", "ment", "y", "ies", "ic", "ous", "ious", "sis", "tic"}
+
+
+def said(text, letters=GREEK):
+    """The words of a name as they are spoken: "IL-1β" is il, 1, beta."""
+    if not text.isascii():
+        import unicodedata
+        text = unicodedata.normalize("NFKC", text)
+    text = norm(text)
+    text = "".join((f" {letters[c]} " if letters is GREEK else letters[c]) if c in letters else c for c in text)
+    return re.findall(r"[^\W\d_]+|\d+", text)
+
+
+def same_word(a, b):
+    """Two forms of one word: exhaustion and exhausted, cell and cells."""
+    n = len(os.path.commonprefix((a, b)))
+    return a == b or n >= 4 and a[n:] in ENDINGS and b[n:] in ENDINGS
+
+
+def sounds_like(want):
+    """Tests for a name that is not written like this in the map, from strict to loose."""
+    words = [w for w in said(want) if w not in SMALL] or said(want)
+    short, known = "".join(words), {}
+
+    def heard(t):  # its words, and the whole name in one go in both spellings; worked out once
+        if t not in known:
+            full = said(t)
+            known[t] = full, ("".join(full), "".join(said(t, LATIN)))
+        return known[t]
+
+    def every_word(t):
+        left = list(heard(t)[0])
+        for w in words:
+            i = next((i for i, x in enumerate(left) if same_word(w, x)), None)
+            if i is None:
+                return False
+            left.pop(i)
+        return True
+
+    if len(short) < 2:
+        return ()
+    return (lambda t: short in heard(t)[1], lambda t: len(short) > 2 and any(x.startswith(short) for x in heard(t)[1]), every_word)
+
+
 def path_of(b):
-    return " > ".join(plain(p.text) for p in ([b.parent] if b.parent and b.parent.parent else []) + [b])
+    return " > ".join(called(p) for p in ([b.parent] if b.parent and b.parent.parent else []) + [b])
 
 
 def look_up(m, name):
-    """One bubble for a name as a person would say it. Raises Oops when it is not clear which."""
+    """One bubble for a name as a person would say it, or as an answer writes it. Raises Oops when it is not clear which."""
+    try:
+        return search(m, name)
+    except Oops:
+        want = norm(name.strip().strip('"'))
+        if " > " in want:  # not only between a parent and a name, but in the name itself: p > 0.05
+            hits = [b for b in m.all() if norm(b.text).startswith(want) or norm(path_of(b)).startswith(want)]
+            hits = [b for b in hits if not any(b.parent is x for x in hits)]
+            if len(hits) == 1:
+                return hits[0]
+        raise
+
+
+def search(m, name):
     name = name.strip().strip('"').strip()
     exact = finder(m)(name)
     everyone = m.all()
     if exact:
         same = [b for b in everyone if norm(b.text) == norm(name)]
         if len(same) > 1:
-            raise Oops(f'{len(same)} bubbles are called "{name}": ' + "; ".join(path_of(b) for b in same[:6]))
+            raise Oops(f'{len(same)} bubbles are called "{brief(name)}": ' + "; ".join(path_of(b) for b in same[:6]))
         return exact
+    name = re.sub(r"\s*(?:…|\.\.\.)\s*(?:\(\d+ words\))?$", "", name)  # as answers write a long text
     if norm(name) in ("centre", "center", "middle", "root", "title"):
         return m.root
+    if norm(name) in THIS:
+        return this_one(m)
     pool, want = everyone, norm(name)
     if " > " in name:  # Parent > Name, both possibly shortened
         parent, want = name.rsplit(" > ", 1)
@@ -436,18 +595,37 @@ def look_up(m, name):
         pool, want = [b for b in top.branch() if b is not top], norm(want)
     if not want:
         raise Oops("a bubble name is missing")
-    words = want.split()
-    for test in (lambda t: t == want, lambda t: t.startswith(want), lambda t: want in t, lambda t: all(w in t for w in words)):
-        hits = [b for b in pool if test(norm(b.text))]
-        if len(hits) == 1:
-            return hits[0]
-        if hits:
-            raise Oops(f'"{name}" fits {len(hits)} bubbles: ' + "; ".join(path_of(b) for b in hits[:6]))
+    words, texts = want.split(), [(b, norm(b.text)) for b in pool]
+    labels, long = [x for x in texts if len(x[1]) <= LONG], [x for x in texts if len(x[1]) > LONG]
+    bare = lambda t: re.sub(r"^\d{1,3}[.)]?\s+", "", t)  # "Methods" is what "2. Methods" is called
+    for test in (lambda t: t == want, lambda t: bare(t) == want, lambda t: t.startswith(want), lambda t: bare(t).startswith(want), lambda t: want in t, lambda t: all(w in t for w in words), *sounds_like(want)):
+        for some in (labels, long):  # a text that has the word in it, only when there is no bubble that is called so
+            hits = [b for b, t in some if test(t)]
+            if len(hits) == 1:
+                return hits[0]
+            if hits:
+                raise Oops(f'"{brief(name)}" fits {len(hits)} bubbles: ' + "; ".join(path_of(b) for b in hits[:6]))
     scored = sorted(((alike(want, b.text), i) for i, b in enumerate(pool)), reverse=True)
     if scored and scored[0][0] >= 0.7 and (len(scored) < 2 or scored[0][0] - scored[1][0] > 0.12):
-        return pool[scored[0][1]]
+        best = pool[scored[0][1]]
+        if len(want) <= len(plain(best.text)) * 1.25 + 1:  # a spelling mistake; with more words than that, something else is meant
+            return best
     close = "; ".join(path_of(pool[i]) for score, i in scored[:3] if score > 0.3)
-    raise Oops(f'no bubble called "{name}"' + (f" (closest: {close})" if close else ""))
+    raise Oops(f'no bubble called "{brief(name)}"' + (f" (closest: {close})" if close else ""))
+
+
+THIS = ("this", "this one", "this bubble", "selected", "the selected one", "selection")
+OLDER = "the MD Viewer that is open is an older version: the user has to close it and open it again"
+
+
+def this_one(m):
+    """The bubble the user has selected in the app."""
+    if isinstance(m.selected, dict):
+        i, name, everyone = m.selected["at"], m.selected["name"], m.all()
+        b = everyone[i] if 0 <= i < len(everyone) and norm(everyone[i].text) == norm(name) else finder(m)(name)
+        if b:
+            return b
+    raise Oops(m.selected if isinstance(m.selected, str) else "it is not clear which bubble is selected; ask the user, or use its name")
 
 
 def split_name(m, rest, sep):
@@ -468,8 +646,20 @@ def split_name(m, rest, sep):
     raise problem
 
 
+def split_colon(m, rest):
+    """'Name: text', where the name may have a colon in it too: a full name first, the longest one that fits."""
+    parts, exact, problem = rest.split(": "), finder(m), None
+    for i in [i for i in range(len(parts) - 1, 0, -1) if exact(": ".join(parts[:i]))] + list(range(1, len(parts))):
+        try:
+            return look_up(m, ": ".join(parts[:i])), ": ".join(parts[i:]).strip()
+        except Oops as e:
+            problem = problem or e
+    raise problem
+
+
 def group(m, name):
-    """Bubbles named by where they are: all, loose, level 2, X/* (right under X), X/** (everything under X). None: not a group."""
+    """Bubbles named by where they are: all, loose, level 2, X/* (right under X), X/** (everything under X); or by a word in
+    them: *Ben*. None: not a group."""
     name, everyone = name.strip(), [b for b in m.all() if b.parent]
     if finder(m)(name):
         return None
@@ -484,6 +674,9 @@ def group(m, name):
     if under:
         top = look_up(m, under[1])
         return list(top.kids) if under[2] == "*" else list(top.branch())[1:]
+    with_word = re.fullmatch(r"\*\s*([^*|]+?)\s*\*", name)
+    if with_word:
+        return [b for b in everyone if places(b.text, with_word[1])] or [b for b in everyone if norm(with_word[1]) in norm(b.text)]
     return None
 
 
@@ -493,11 +686,8 @@ def many(m, names):
         if not found:
             raise Oops(f'there is nothing in "{names.strip()}"')
         return found
-    try:
+    if "|" not in names or finder(m)(names):  # with a | in it: a list, unless a bubble is really called that
         return [look_up(m, names)]
-    except Oops:
-        if "|" not in names:
-            raise
     out = []
     for n in names.split("|"):
         out += [b for b in (many(m, n) if n.strip() else []) if not any(b is x for x in out)]
@@ -512,13 +702,157 @@ def tops(bubbles):
 
 def names(bubbles):
     """The names for an answer; a long list is cut short."""
-    return " | ".join(plain(b.text) for b in bubbles[:6]) + (f" and {len(bubbles) - 6} more" if len(bubbles) > 6 else "")
+    return " | ".join(called(b) for b in bubbles[:6]) + (f" and {len(bubbles) - 6} more" if len(bubbles) > 6 else "")
+
+
+# ---------- the words inside a text ----------
+DOTS = re.compile(r"\s*(?:…|\.\.\.)\s*")
+KINDS = [("-", "-‐‑–—−"), ("'", "'’‘`´"), ('"', '"“”„')]
+
+
+@functools.lru_cache(maxsize=256)
+def ways(words):
+    """How to look for these words: as they are written; as 'these words ... those words'; or without minding capitals, line
+    breaks, bold marks and the kind of dash or quote."""
+    edges = (r"(?<!\w)" if re.match(r"\w", words) else "", r"(?!\w)" if re.search(r"\w$", words) else "")
+    ends = DOTS.split(words)
+    kind = {c: f"[{re.escape(same)}]" for _, same in KINDS for c in same}
+    bare = re.sub(r"<br\s*/?>", " ", words, flags=re.I)
+    letters = [[kind.get(c, re.escape(c)) for c in w if c not in "*_"] for w in bare.split()]
+    loose = r"(?:\s|[*_]|<br\s*/?>)+".join("[*_]*".join(w) for w in letters if w)
+    return re.compile(edges[0] + re.escape(words) + edges[1]), ends if len(ends) == 2 and all(ends) else None, re.compile(edges[0] + loose + edges[1], re.I) if loose else None
+
+
+def places(text, words):
+    """Where these words are in a text: [(start, end)]."""
+    words = words.strip()
+    if not words:
+        return []
+    exact, ends, loose = ways(words)
+    paths = [(x.end(1), x.end()) for x in PICTURE.finditer(text)] if "![" in text else []
+    free = lambda found: [s for s in found if not any(s[0] < z and s[1] > a for a, z in paths)]  # the path of a picture is not words
+    hits = free([x.span() for x in exact.finditer(text)])
+    if not hits and ends:  # only when it is clear where it begins
+        begin = places(text, ends[0])
+        return [(begin[0][0], z) for x, z in places(text, ends[1]) if x >= begin[0][1]][:1] if len(begin) == 1 else []
+    return hits or (free([x.span() for x in loose.finditer(text)]) if loose else [])
+
+
+def around(text, start, end, room=34):
+    """These words with some of the text on both sides."""
+    left, right = plain(text[max(0, start - room):start] + "\0")[:-1], plain("\0" + text[end:end + room])[1:]
+    if start > room:
+        left = "…" + left.partition(" ")[2]
+    if end + room < len(text):
+        right = right.rpartition(" ")[0] + "…"
+    return left + plain("\0" + text[start:end] + "\0")[1:-1] + right
+
+
+def text_of(b):
+    """The bubble itself; or, when it is only a heading with one text under it, that text."""
+    texts = [] if len(plain(b.text)) > LONG else [k for k in b.kids if len(plain(k.text)) > LONG]
+    if len(texts) > 1:
+        raise Oops(f'which text under "{called(b)}"? ' + "; ".join(called(k) for k in texts[:8]))
+    return texts[0] if texts else b
+
+
+def change_words(m, verb, rest):
+    """change X: old words > new words. All of these may have a colon or a > in them: cut where the old words are in the text."""
+    cuts = [x.start() for x in re.finditer(r"(?= > )", rest)] + ([len(rest) - 2] if rest.endswith(" >") else [])
+    if not cuts:
+        raise Oops(f"write it as: {verb} X: old words > new words")
+    best, named, tried, lost = None, {}, None, {}
+    for cut in cuts:
+        left, new = rest[:cut], rest[cut + 3:].strip()
+        twin = new.split(": ")[0] if ": " in new else ""
+        colons = [x.start() for x in re.finditer(": ", left)]
+        for colon in colons + [None]:
+            if colon is None:
+                if best and best[5]:
+                    continue
+                name, old = "", left
+            else:
+                name, old = left[:colon], left[colon + 2:]
+                # Table 1: patients > Table 1: participants, and day 1: stop > day 2: go on: these are words, not a name and words
+                if norm(new).startswith(norm(name) + ":") or twin and alike(name, twin) > 0.6 and any(places(b.text, left) for b in m.all()):
+                    continue
+            if name not in named:
+                try:
+                    found, whole = many(m, name) if name else m.all(), not name or group(m, name) is not None
+                    named[name] = found, list({id(x): x for b in found for x in ([b] if whole else b.branch())}.values()), bool(name) and (whole or len(found) > 1)
+                except Oops as e:
+                    named[name], lost[name] = ([], [], False), e
+            found, where, several = named[name]  # several: everywhere in all of them
+            if name and where and not tried:
+                tried = name, old, where
+            spots, more = [(b, at) for b in where for at in places(b.text, old)], 0
+            if name and not several and any(b is found[0] for b, _ in spots):  # in the bubble itself: then that is what is meant
+                own = [x for x in spots if x[0] is found[0]]
+                spots, more = own, len(spots) - len(own)
+            # a bubble that has the words goes before the words alone: in "Results > Table 1: IL6 > IL-6" the first > is part of the name
+            if spots and (best is None or (bool(name), several or len(spots) == 1, len(old)) > (bool(best[5]), best[0], len(best[2]))):
+                best = several or len(spots) == 1, spots, old, new, more, name
+    problem = [e for n, e in lost.items() if (n.startswith(best[2] + " > ") if best and not best[5] else not best and (norm(n) in THIS or not tried and not str(e).startswith("no bubble")))]
+    if problem:  # it does look like Parent > Name: old > new, but there is no such bubble: never change the parent instead
+        raise problem[0]
+    if not best:
+        name, old, where = tried or ("", rest[:cuts[0]], m.all())
+        ends, in_path = DOTS.split(old), [b for b in where if any(places(p, old) for p in pictures_of(b))]
+        if in_path:
+            raise Oops(f'"{brief(old)}" is in the path of a picture. Another picture in its place: picture {called(in_path[0])}: the new path')
+        if len(ends) == 2 and all(ends):
+            n = sum(len(places(b.text, ends[0])) for b in where)
+            if n:
+                raise Oops(f'"{ends[0]}" is there {n} times: begin with a few more words' if n > 1 else f'"{ends[1]}" does not come after "{ends[0]}"' + closest(where, ends[1]))
+        raise Oops(f'"{brief(old)}" is not in {f"{chr(34)}{brief(name)}{chr(34)}" if name else "the map"}' + closest(where, old))
+    clear, spots, old, new, more, name = best
+    if not clear:
+        everywhere = f'; or for all of them: {verb} {brief(name) + "/**" if name else "all"}: {old} > {new}' if len({id(b) for b, _ in spots}) > 1 and len(old + new) < 90 else ""
+        raise Oops(f'"{brief(old)}" is there {len(spots)} times: ' + " / ".join(around(b.text, *at) for b, at in spots[:4]) + ". Write a few of the words around it too" + everywhere)
+    new = new.replace("<!--", "‹!--")
+    for b, (start, end) in reversed(spots):
+        was, put, before, after = b.text[start:end], new, b.text[:start], b.text[end:]
+        if was.count("**") % 2 and not new.count("**") % 2:  # one half of a pair of bold marks: the other half goes too
+            before, after = ("".join(before.rsplit("**", 1)), after) if before.count("**") % 2 else (before, after.replace("**", "", 1))
+        if any(x.start() < start and end <= x.end(1) for x in PICTURE.finditer(b.text)):  # in the description of a picture
+            put = new = new.replace("[", "(").replace("]", ")")
+        if was[:1].isupper() and old[:1].islower() and new[:1].islower():  # the first word of a sentence
+            put = new[:1].upper() + new[1:]
+        if not put:  # words taken out: no double space, no space before a comma
+            before, after = before.rstrip(" "), after.lstrip(" ")
+            put = "" if not before or not after or after[0] in ",.;:)!?" or before[-1] == "(" or after.startswith("<br") or before.endswith(">") else " "
+        if not (before + put + after).strip():
+            raise Oops(f"that is all there is in it; to remove the bubble: del {called(b)}")
+        b.text, b.dirty = (before + put + after).strip(), True
+    changed = list({id(b): b for b, _ in spots}.values())
+    what = f'"{brief(was)}" -> ' + (f'"{brief(new)}"' if new else "taken out")
+    return f"{path_of(changed[0])}: {what}" + (f" ({more} more under it, not changed)" if more else "") if len(spots) == 1 else f"{what}, {len(spots)} times in {len(changed)} bubble{'s' if len(changed) > 1 else ''}"
+
+
+def closest(bubbles, old):
+    """The part of these texts that looks most like the words that were not found."""
+    want, best = set(said(old)), (0, "")
+    for b in bubbles[:3000]:
+        words = plain(b.text).split()
+        same = [len(want & set(said(w))) for w in words] if want & set(said(b.text)) else []
+        n = len(old.split()) + 1
+        for i in range(len(same)):
+            score = sum(same[i:i + n])
+            if same[i] and score > best[0]:
+                best = score, " ".join(words[max(0, i - 3):i + n + 2])
+    return f'. It does say: "{best[1]}"' if best[0] * 2 >= len(want) else ""
 
 
 # ---------- commands ----------
+def pieces(text):
+    """'one | two' in two. A | without a space on both sides is part of the text, as in |z| > 2."""
+    return [t.strip() for t in re.split(r"\s+\|(?:\s+|$)", text) if t.strip()]
+
+
 def outline(lines):
-    """Indented lines, with or without '- ', to loose bubbles."""
-    text = "\n".join(s if BULLET.match(s) else re.sub(r"^(\s*)", r"\1- ", s, count=1) for s in lines if s.strip())
+    """Indented lines, with or without '- ', to loose bubbles. A number in front (1. Introduction) is part of the name."""
+    bullet = lambda s: (BULLET.match(s) or [""] * 3)[2] in ("-", "*", "+")
+    text = "\n".join(s if bullet(s) else re.sub(r"^(\s*)", r"\1- ", s, count=1) for s in lines if s.strip())
     top = parse(text).root if text else Bubble()
     return top.kids
 
@@ -526,9 +860,23 @@ def outline(lines):
 def add(m, parent, kids):
     for kid in kids:
         insert(parent, len(parent.kids), kid)
-    if parent.folded:
+        m.hidden |= {id(b) for b in kid.branch() if b.folded}
+    n = sum(words_in(b.text) for k in kids for b in k.branch() if len(plain(b.text)) > LONG)
+    return f"+{sum(k.count() + 1 for k in kids)} under {called(parent) or 'the middle'}" + (f" ({n} words)" if n else "") + in_sight(m, parent)
+
+
+def in_sight(m, parent):
+    """What is put under a folded bubble would not be seen: unfold it. Unless it was folded in this same call, that is on purpose."""
+    if parent.folded and id(parent) not in m.hidden:
         parent.folded, parent.dirty = False, True
-    return f"+{sum(k.count() + 1 for k in kids)} under {plain(parent.text) or 'the middle'}"
+        return f" (it was folded, now unfolded; to keep it hidden, add this line: fold {called(parent)})"
+    shut = folded_in(parent)
+    return f' (not in sight: "{called(shut)}" is folded)' if shut else ""
+
+
+def folded_in(b):
+    """The folded bubble that hides this one, or None."""
+    return next((p for p in chain(b)[:-1] if p.folded), None)
 
 
 def set_all(bubbles, **values):
@@ -539,30 +887,67 @@ def set_all(bubbles, **values):
     return names(bubbles)
 
 
+ONE_HIDDEN = "not possible: hiding or showing single bubbles. fold X hides everything under X, unfold X shows it; for one answer at a time, add them one by one"
+INSTEAD = {
+    **dict.fromkeys(("hide", "cover", "reveal", "uncover"), ONE_HIDDEN),
+    "label": "not possible: text on an arrow; put it in a bubble",
+    "number": "rename them: rename Lungs > 1. Lungs (one line each)",
+    **dict.fromkeys(("copy", "duplicate"), "not possible: copying. show X gives the full text; add it again with add Y: ..."),
+    "insert": "change X: words that are there > the same words and the new ones; append X: ... puts it at the end",
+    "highlight": "star X makes it stand out for good, point X lights it up for a few seconds",
+    "undo": "undo goes on the first line of a call: undo, or undo 3 for the last three calls",
+}
+
+
 def run_command(m, line, block):
     verb, _, rest = line.strip().partition(" ")
     verb, rest = verb.lower(), rest.strip()
     if verb == "add:":  # no parent named: main branches
-        return add(m, m.root, outline([t.strip() for t in rest.split("|")] + block))
+        return add(m, m.root, outline(pieces(rest) + block))
     if verb == "add" and re.match(r"loose(:|$)", rest, re.I) and not finder(m)("loose"):
-        fresh = outline([t.strip() for t in rest[6:].split("|") if t.strip()] + block)
+        fresh = outline(pieces(rest[6:]) + block)
         for b in fresh:
             b.loose = True
-        return add(m, m.root, fresh).replace("under " + plain(m.root.text), "loose")
+        return add(m, m.root, fresh).replace("under " + called(m.root), "loose")
     if verb == "add":
         if block:
             parent = look_up(m, rest.rstrip(":")) if rest else m.root
             return add(m, parent, outline(block))
-        parts = rest.split(": ")
-        for i in range(1, len(parts)):
-            try:
-                parent = look_up(m, ": ".join(parts[:i]))
-            except Oops:
-                if i == len(parts) - 1:
-                    raise
-                continue
-            return add(m, parent, outline([t.strip() for t in ": ".join(parts[i:]).split("|")]))
-        raise Oops("nothing to add: indent the new bubbles on the lines below, or write add Parent: one | two")
+        if ": " not in rest:
+            raise Oops("nothing to add: indent the new bubbles on the lines below, or write add Parent: one | two")
+        parent, text = split_colon(m, rest)
+        return add(m, parent, outline(pieces(text)))
+    if verb in ("change", "replace"):
+        return change_words(m, verb, rest)
+    if verb == "append":
+        if ": " not in rest:
+            raise Oops("write it as: append X: the sentence that comes at the end")
+        b, text = split_colon(m, rest)
+        b, text = text_of(b), text.replace("<!--", "‹!--")
+        after = lambda old, new: old + ("" if re.match(r"<br", new, re.I) or re.search(r"<br\s*/?>$", old, re.I) or not old else " ") + new
+        more, words = apart(text)
+        if words and apart(b.text)[0]:  # under a picture: after the words that stand there, also when those are its description
+            b.text = " ".join([with_words(b.text, after(shown(b.text), words))] + [f"![{d}{tail}" for d, _, tail in more])
+        else:
+            b.text = after(b.text, text)
+        b.dirty = True
+        return f"added to {path_of(b)}"
+    if verb in ("picture", "image"):
+        if ": " not in rest:
+            raise Oops("write it as: picture X: figures/name.png (or: picture X: none). For a bubble of its own: add X: ![what it shows](figures/name.png)")
+        b, value = split_colon(m, rest)
+        fresh = read_line(Bubble(), value)  # options may follow, as in: picture X: figures/name.png {width=500}
+        value, old, words = fresh.text, apart(b.text)[0], shown(b.text)
+        dress(b, fresh)
+        if value.lower() in ("none", "no", "off", "remove", "auto"):
+            if not old:
+                raise Oops(f'there is no picture in "{called(b)}"')
+            if not words:
+                raise Oops(f"that is all there is in it; to remove the bubble: del {called(b)}")
+            b.text, b.dirty = words, True
+            return f'took the picture out of "{called(b)}"'
+        b.text, b.dirty = " ".join([p if PICTURE.search(p) else picture(p.strip("\"'`<> ")) for p in pieces(value)] + [words] * bool(words)), True
+        return f'{"another" if old else "a"} picture in "{called(b)}"'
     if verb == "layout":
         return layout(m, rest.lower())
     if verb == "move":
@@ -587,9 +972,7 @@ def run_command(m, line, block):
             b.at = b.shift = None
             b.side, b.loose = "", False
             insert(parent, len(parent.kids), b)
-        if parent.folded:
-            parent.folded, parent.dirty = False, True
-        return f"{names(movers)} -> under {plain(parent.text)}"
+        return f"{names(movers)} -> under {called(parent)}" + in_sight(m, parent)
     if verb == "loose":
         chosen = tops(many(m, rest))
         for b in chosen:
@@ -602,12 +985,13 @@ def run_command(m, line, block):
         return names(chosen) + ": loose, parked below the " + ("columns" if m.root.columns else "map")
     if verb == "rename":
         (b, *_), text = split_name(m, rest, " > ")
-        old, fresh = plain(b.text), read_line(Bubble(), text)
-        b.text, b.dirty = fresh.text, True
-        for key in ("color", "star", "size", "width"):
-            if getattr(fresh, key) != getattr(Bubble(), key):
-                setattr(b, key, getattr(fresh, key))
-        return f'"{old}" is now "{plain(b.text)}"'
+        old, was, fresh = called(b), words_in(b.text), read_line(Bubble(), text)
+        if len(plain(b.text)) > LONG and any(places(b.text, text[:x.start()]) for x in re.finditer(r"(?= > )", text)):
+            raise Oops(f"rename puts a new text in the place of all {was} words. For only a few of them: change {old}: {brief(text)}")
+        stays = bool(apart(b.text)[0]) and not apart(fresh.text)[0]
+        b.text, b.dirty = with_words(b.text, fresh.text) if stays else fresh.text, True
+        dress(b, fresh)
+        return f'"{old}" is now "{called(b)}"' + (" (the picture stays)" if stays else "") + (f" (undo brings the {was} words back)" if was > 20 and words_in(b.text) * 2 < was else "")
     if verb in ("del", "delete", "remove"):
         gone = tops(many(m, rest))
         for b in gone:
@@ -626,25 +1010,42 @@ def run_command(m, line, block):
         return restyle(verb, many(m, rest[:-len(value)].strip()), value.lower(), m.root.columns)
     if verb in ("star", "unstar"):
         return ("starred " if verb == "star" else "no star: ") + set_all(many(m, rest), star=verb == "star")
+    if verb in ("tick", "untick"):
+        return ("ticked " if verb == "tick" else "not ticked: ") + set_all([b for b in many(m, rest) if b.parent], check=verb == "tick")
     if verb in ("fold", "unfold"):
-        chosen = [b for b in many(m, rest) if b.kids and b.parent]
+        found = many(m, rest)
+        chosen, shut = [b for b in found if b.kids and b.parent], next((p for p in map(folded_in, found) if p), None)
+        if verb == "unfold" and shut and not any(b.folded for b in chosen):
+            raise Oops(f'"{called(found[0])}" is inside "{called(shut)}", which is folded: unfold {called(shut)} shows all of it, not single ones')
         if not chosen:
             raise Oops(f'nothing is under "{rest}"')
-        set_all(chosen, folded=verb == "fold")
-        return f"{verb}ed {rest}"
+        if verb == "unfold":
+            chosen = [b for b in chosen if b.folded]
+            if not chosen:
+                return f"{names(found)}: not folded"
+        m.hidden = m.hidden | {id(b) for b in chosen} if verb == "fold" else m.hidden - {id(b) for b in chosen}
+        return f"{verb}ed " + set_all(chosen, folded=verb == "fold")
     if verb in ("link", "unlink"):
         sources, target = split_name(m, rest, " > ")
-        other = look_up(m, target)
+        try:
+            other = look_up(m, target)
+        except Oops:
+            end, colon, _ = target.rpartition(": ")
+            if colon and finder(m)(end):
+                raise Oops(f"not possible: text on an arrow. Without it: {verb} {rest[: -len(target)]}{end}") from None
+            raise
         for b in sources:
             b.to = [t for t in b.to if t is not other] + ([other] if verb == "link" else [])
             b.to_names, b.dirty = [], True
-        return f"{names(sources)} {'->' if verb == 'link' else 'no longer ->'} {plain(other.text)}"
+        return f"{names(sources)} {'->' if verb == 'link' else 'no longer ->'} {called(other)}"
     if verb == "done":
         chosen = [b for b in m.all() if b.notes] if rest.lower() in ("", "all") else many(m, rest)
         n = sum(len(b.notes) for b in chosen)
+        if not n and chosen:
+            raise Oops(f"no comments on {names(chosen)}" + (f"; to tick its box: tick {rest}" if any(b.check is not None for b in chosen) else ""))
         set_all(chosen, notes=[])
         return f"cleared {n} comment{'' if n == 1 else 's'}"
-    raise Oops(f'unknown command "{verb}" (py mindmap.py help lists them)')
+    raise Oops(INSTEAD.get(verb) or f'unknown command "{verb}" (py mindmap.py help lists them)')
 
 
 def layout(m, how):
@@ -670,7 +1071,7 @@ def layout(m, how):
         r.columns = 0
     r.dirty = True
     mains = sum(not b.loose for b in r.kids)
-    return (f"columns: {mains} main branches side by side, everything under them from top to bottom" if on else "map: branches around the middle") + (
+    return ((f"columns: {mains} main branches side by side, everything under them from top to bottom" if mains else "columns: every main branch becomes one") if on else "map: branches around the middle") + (
         f"; {len(joined)} loose bubbles are now columns" if joined else "") + (
         f"; let go of {len(let_go)} place{'s' if len(let_go) > 1 else ''} made by hand (undo brings them back)" if let_go else "")
 
@@ -717,7 +1118,7 @@ def check_move(b, target):
     if b.parent is None:
         raise Oops("the middle bubble cannot be moved")
     if any(x is target for x in b.branch()):
-        raise Oops(f'"{plain(target.text)}" is under "{plain(b.text)}" itself')
+        raise Oops(f'"{called(target)}" is under "{called(b)}" itself')
 
 
 def move_next_to(m, movers, other, word):
@@ -762,15 +1163,17 @@ def move_step(m, movers, way):
 
 # ---------- what to tell the AI ----------
 def show(m, b=None, depth=99, limit=150):
+    """The map, or one branch. Of long texts only the first words, unless one branch is asked for."""
     top = b or m.root
-    out = [("# " if top is m.root else "") + describe(top)]
+    out = [("# " if top is m.root else "") + describe(top, b is not None)]
 
     def walk(x, level):
         for kid in x.kids:
             if len(out) >= limit:
                 return
             more = kid.count() if kid.kids and level >= depth else 0
-            out.append("  " * (level - 1) + "- " + describe(kid) + (f"  (+{more} under it)" if more else ""))
+            n = count(kid) if more and any(len(plain(x.text)) > LONG for x in kid.branch()) else 0
+            out.append("  " * (level - 1) + "- " + describe(kid, b is not None) + (f"  (+{more} under it{f', {n} words' if n else ''})" if more else ""))
             if level < depth:
                 walk(kid, level + 1)
 
@@ -780,11 +1183,30 @@ def show(m, b=None, depth=99, limit=150):
     return "\n".join(out)
 
 
-def describe(b):
+def count(b):
+    """The words of a part: everything under it, the heading itself not counted."""
+    return sum(words_in(x.text) for x in b.branch() if x is not b) if b.kids else words_in(b.text)
+
+
+def describe(b, full=False):
+    box = "" if b.check is None else "[x] " if b.check else "[ ] "
     style = ["columns"] * bool(b.columns) + [b.color] * bool(b.color) + ["star"] * b.star + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
-    arrows = [f'to="{t if isinstance(t, str) else plain(t.text)}"' for t in b.to]
+    arrows = [f'to="{brief(t) if isinstance(t, str) else called(t)}"' for t in b.to]
     notes = "".join(f"  [comment: {n}]" for n in b.notes)
-    return plain(b.text) + (" {" + " ".join(style + arrows) + "}" if style or arrows else "") + notes
+    return box + (b.text if full else called(b) + framed(b)) + (" {" + " ".join(style + arrows) + "}" if style or arrows else "") + notes
+
+
+def dress(b, fresh):
+    """Give b the options that were written behind its new text."""
+    for key in ("color", "star", "size", "width", "check"):
+        if getattr(fresh, key) != getattr(Bubble(), key):
+            setattr(b, key, getattr(fresh, key))
+
+
+def framed(b):
+    """Which picture is in a bubble, for an answer."""
+    paths = pictures_of(b)
+    return f" [picture: {', '.join(paths)}]" if paths else ""
 
 
 def comments(m):
@@ -860,6 +1282,27 @@ def out_of_order(places):
     return [i for i in range(len(places)) if i not in stay]
 
 
+def rewording(o, n):
+    """How the user changed the text of a bubble. Of a long text only the words that are different, with two on both sides."""
+    if max(len(plain(o.text)), len(plain(n.text))) <= LONG:
+        return f'renamed "{plain(o.text)}" to "{plain(n.text)}"'
+    import difflib
+    a, b = plain(o.text).split(), plain(n.text).split()
+    same = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    if same.ratio() < 0.5:
+        return f'rewrote "{called(o)}": now "{called(n)}"'
+    edits, last = [], None
+    for tag, i, j, k, l in same.get_opcodes():
+        if tag == "equal":
+            continue
+        if last and i - last[1] < 3:  # close together: one change
+            last[1], last[3] = j, l
+        else:
+            edits.append(last := [i, j, k, l])
+    what = [f'"{" ".join(a[max(0, i - 2):j + 2])}" -> "{" ".join(b[max(0, k - 2):l + 2])}"' for i, j, k, l in edits]
+    return f'in "{called(n)}": ' + ", ".join(what[:6]) + (f" and {len(what) - 6} more changes" if len(what) > 6 else "")
+
+
 def news(old, new):
     """What changed between two versions, in a few short lines."""
     was = pair_up(old, new)
@@ -870,24 +1313,27 @@ def news(old, new):
     is_loose = lambda b, m: b.loose and b.parent is m.root
     look = lambda say, b: looks.setdefault(say, []).append(b)
     for n in new.all():
-        o, name = was.get(id(n)), plain(n.text)
+        o, name = was.get(id(n)), called(n)
         if o is None:
             if id(n.parent) in was:
                 more = n.count()
-                added.append(f'added "{name}" ' + ("as a loose bubble" if is_loose(n, new) else f"under {plain(n.parent.text)}") + (f" (+{more} under it)" if more else ""))
+                added.append(f'added "{name}"{framed(n)} ' + ("as a loose bubble" if is_loose(n, new) else f"under {called(n.parent)}") + (f" (+{more} under it)" if more else ""))
             continue
         same = [k for k in n.kids if id(k) in was and was[id(k)].parent is o and not is_loose(k, new) and not is_loose(was[id(k)], old)]
         spot = {id(k): i for i, k in enumerate(o.kids)}
         for i in out_of_order([spot[id(was[id(k)])] for k in same]):
             ahead = [k for k in n.kids[:place(same[i])] if not is_loose(k, new)]
-            moved.append(f'moved "{plain(same[i].text)}" ' + (f'after "{plain(ahead[-1].text)}"' if ahead else "to the front"))
-        if plain(o.text) != name:
-            renamed.append(f'renamed "{plain(o.text)}" to "{name}"' if n.parent else f'renamed the middle to "{name}"')
+            moved.append(f'moved "{called(same[i])}" ' + (f'after "{called(ahead[-1])}"' if ahead else "to the front"))
+        had, has = pictures_of(o), pictures_of(n)
+        if has != had:
+            renamed.append(f'took the picture out of "{name}"' if not has else f'put {"another" if had else "a"} picture in "{name}"{framed(n)}')
+        if plain(o.text) != plain(n.text) and (shown(o.text) or shown(n.text) or not has):
+            renamed.append(rewording(o, n) if n.parent else f'renamed the middle to "{name}"')
         freed = n.parent and is_loose(n, new) != is_loose(o, old)
         if freed:
-            look("made loose" if is_loose(n, new) else "connected to the middle" if n.parent is new.root else f"moved to {plain(n.parent.text)}", n)
+            look("made loose" if is_loose(n, new) else "connected to the middle" if n.parent is new.root else f"moved to {called(n.parent)}", n)
         elif n.parent and o.parent is not was.get(id(n.parent)):
-            moved.append(f'moved "{name}" to {plain(n.parent.text)}')
+            moved.append(f'moved "{name}" to {called(n.parent)}')
         color, side = own.get(id(o), (o.color, o.side))
         if n.color not in (color, o.color):
             look(f"coloured {n.color}" if n.color else "automatic colour", n)
@@ -907,9 +1353,9 @@ def news(old, new):
             look("tick box removed" if n.check is None else "ticked" if n.check else "got a tick box" if o.check is None else "unticked", n)
         ends = [t if isinstance(t, str) else plain(t.text) for t in n.to]
         old_ends = [t if isinstance(t, str) else plain(now[id(t)].text) if id(t) in now else "" for t in o.to]
-        renamed += [f'drew an arrow from "{name}" to "{t}"' for t in ends if t not in old_ends]
-        renamed += [f'took away the arrow from "{name}" to "{t}"' for t in old_ends if t and t not in ends]
-    gone = [f'removed "{plain(o.text)}"' for o in old.all() if id(o) not in now and id(o.parent) in now]
+        renamed += [f'drew an arrow from "{name}" to "{brief(t)}"' for t in ends if t not in old_ends]
+        renamed += [f'took away the arrow from "{name}" to "{brief(t)}"' for t in old_ends if t and t not in ends]
+    gone = [f'removed "{called(o)}"' for o in old.all() if id(o) not in now and id(o.parent) in now]
     first = [] if old.root.columns == new.root.columns else [
         "switched to columns" if turned and new.root.columns else "switched from columns to the map layout" if turned else "changed the width of the columns"]
     return first + moved + renamed + added + gone + [f"{say}: {names(b)}" for say, b in looks.items()]
@@ -937,7 +1383,8 @@ def guide():
     """The first line of every new map: tells any AI that opens the file how it works."""
     return (
         '<!-- MIND MAP for MD Viewer. Every "- " line is a bubble, indented under its parent. Options in one {...} at the end of a line: '
-        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow); on the title line: columns (main branches side by side). Change single lines, never rewrite the file: '
+        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow); on the title line: columns (main branches side by side). '
+        'A picture in this folder: ![what it shows](images/name.png). Change single lines, never rewrite the file: '
         f'the user edits it too. Fastest, without reading the map: {command()} help -->'
     )
 
@@ -971,6 +1418,46 @@ def write_file(path, text, crlf=False, bom=False):
     with open(path, "wb") as f:
         f.write(data)
     os.remove(tmp)
+
+
+ANY_PICTURE = re.compile(r"""!\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*(?:<([^<>\n]*)>|((?:[^<>\n"\[\]]|\[[^<>\n"\[\]]*\](?!\())*?\.(?:png|jpe?g|gif|webp|svg|bmp|avif|tiff?|pdf|eps|emf|heic)))\s*\)""", re.I)
+
+
+def neat(text, folder):
+    """Pictures as people write them, put down the way every program reads them: a path from the folder of the map, with < > around
+    it when there are spaces in it."""
+    def fix(m):
+        path = (m[2] if m[2] is not None else m[3]).strip()
+        if not path or re.match(r"[a-z][a-z0-9+.-]+:", path, re.I):
+            return m[0]
+        path = re.sub(r"^/([a-z])/", r"\1:/", path.replace("\\", "/"))  # /c/Users is how Git Bash writes C:/Users
+        full = os.path.normpath(os.path.expanduser(path))
+        if re.match(r"[a-z]:|/|~", path, re.I) and os.path.normcase(full).startswith(os.path.normcase(os.path.join(folder, ""))):
+            path = os.path.relpath(full, folder).replace("\\", "/")
+        if re.search(r"%[0-9a-f]{2}|#", path, re.I) and os.path.isfile(os.path.join(folder, path)):  # the file is really called that
+            path = path.replace("%", "%25").replace("#", "%23")
+        return picture(path, m[1])
+    return ANY_PICTURE.sub(fix, text)
+
+
+def picture_problems(text, folder, known=""):
+    """Which pictures in this text cannot be shown (yet), and what to do about it. Not the ones that were there already (known)."""
+    out = []
+    for m in PICTURE.finditer(COMMENT.sub("", text)) if "![" in text else ():
+        path = decoded((m[2] or m[3] or "").strip())
+        if not path or m[0] in known or re.match(r"[a-z][a-z0-9+.-]+:", path, re.I):
+            continue
+        full, name = os.path.normpath(os.path.join(folder, os.path.expanduser(path))), path.rsplit("/", 1)[-1]
+        ending, inside = os.path.splitext(name)[1].lower(), os.path.normcase(full).startswith(os.path.normcase(os.path.join(folder, "")))
+        if ending not in PICTURES:
+            out.append(f"{path}: cannot be shown, save it as .png")
+        elif not inside:
+            there = os.path.join(folder, "images").replace("\\", "/")
+            out.append(f'{path}: cannot be shown, a picture has to be in the folder of the map. First mkdir -p "{there}" && cp "{full.replace(chr(92), "/")}" "{there}/", then use images/{name}')
+        elif not os.path.isfile(full):
+            near = sorted(f for f in (os.listdir(os.path.dirname(full)) if os.path.isdir(os.path.dirname(full)) else []) if os.path.splitext(f)[1].lower() in PICTURES)
+            out.append(f"{path}: there is no such file yet; it comes in the map when it is there" + (f" (in that folder: {', '.join(near[:8])}{' ...' if len(near) > 8 else ''})" if near else ""))
+    return list(dict.fromkeys(out))
 
 
 def file_key(path):
@@ -1027,6 +1514,62 @@ def recall(path, kind):
         return None
 
 
+def forget(path, kind):
+    try:
+        os.remove(memory(path, kind))
+    except OSError:
+        pass
+
+
+def fingerprint(text):
+    data = text.encode("utf-8")
+    return f"{len(data)}-{zlib.crc32(data):08x}"
+
+
+def steps_of(path):
+    """What can be taken back: the fingerprint of the map after the last call, and the calls, oldest first: each the number
+    of the copy from before it, and what it did."""
+    after, *lines = (recall(path, "steps") or "").split("\n")
+    return after, [line.split("\t", 1) for line in lines if "\t" in line]
+
+
+def set_steps(path, after, steps, old):
+    remember(path, "steps", "\n".join([fingerprint(after)] + ["\t".join(step) for step in steps]))
+    for n, _ in old:
+        forget(path, "before-" + n)
+
+
+def keep_step(path, before, result, commands):
+    """Remember how to take this call back. What came before a change by the user cannot be taken back any more: that would undo theirs too."""
+    after, steps = steps_of(path)
+    first = commands[0][0].strip().replace("\t", " ")[:70] + (f" (+{len(commands) - 1})" if len(commands) > 1 else "")
+    number = str(int(steps[-1][0]) + 1) if steps else "1"
+    keep = max(3, min(30, 6_000_000 // (len(before) + 1))) - 1 if after == fingerprint(before) else 0
+    cut = max(0, len(steps) - keep)
+    remember(path, "before-" + number, before)
+    set_steps(path, result, steps[cut:] + [[number, first]], steps[:cut])
+    if not steps:  # from earlier versions
+        forget(path, "before")
+        forget(path, "after")
+
+
+def undo(path, text, crlf, bom, count):
+    after, steps = steps_of(path)
+    if not steps:
+        raise Oops("nothing to undo (any more)")
+    if after != fingerprint(text):
+        raise Oops("not undone: the map was changed after your last call, and that would be lost")
+    back = steps[-count:]
+    before = recall(path, "before-" + back[0][0])
+    if before is None:
+        raise Oops("nothing to undo")
+    write_file(path, before, crlf, bom)
+    remember(path, "seen", before)
+    set_steps(path, before, steps[: -len(back)], back)
+    fewer = f" ({len(back)} call{'s' if len(back) > 1 else ''}; further back is not possible, or a change by the user would be lost)" if len(back) < count else ""
+    print("undone" + fewer + ": " + "; ".join(what for _, what in reversed(back)))
+
+
 def open_in_app(path):
     """Show a file in MD Viewer. When that is the program for .md files, let Explorer start it, like a double-click:
     started straight from an AI app it could get that app's private copy of the settings folder."""
@@ -1041,34 +1584,81 @@ def open_in_app(path):
         subprocess.Popen([exe, path] if os.path.isfile(exe) else ["pyw", os.path.join(here, "mdviewer_app.pyw"), path])
 
 
-def look(path, picture=""):
-    """How the map looks in MD Viewer: only the page itself knows how large its bubbles are."""
-    import base64
+def ask(path, **question):
+    """A question to the page that shows this map in MD Viewer: only the page knows how large its bubbles are, and what is selected."""
     import http.client
     import json
     port, d, status = int(os.environ.get("MDVIEWER_PORT") or 47317), None, 0
     try:
-        app = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
-        app.request("POST", "/__look", json.dumps({"path": os.path.abspath(path), "picture": bool(picture)}))
+        app = http.client.HTTPConnection("127.0.0.1", port, timeout=1)  # when nothing is open, Windows takes two seconds to say so
+        app.connect()
+        app.sock.settimeout(12)
+        app.request("POST", "/__look", json.dumps({"path": os.path.abspath(path), **question}))
         answer = app.getresponse()
         status, body = answer.status, answer.read()
         d = json.loads(body) if status == 200 else None
     except (OSError, ValueError, http.client.HTTPException):
         pass
     if status == 204:  # it does not know the question
-        raise Oops("the MD Viewer that is open is an older version: the user has to close it and open it again")
+        raise Oops(OLDER)
     if not d:
         raise Oops("MD Viewer does not show this map now. Open it first (open), and try again a few seconds later")
+    return d
+
+
+def look(path, picture=""):
+    """How the map looks on screen, and a picture of it."""
+    d = ask(path, picture=bool(picture))
     if picture:
+        import base64
         with open(picture, "wb") as f:
             f.write(base64.b64decode(d["picture"]))
         print("saved", os.path.abspath(picture))
     facts = ["columns" if d["columns"] else "map around the middle", f"{d['width']} x {d['height']}"]
     facts += [f"{d[key]} {say}" for key, say in (("placed", "placed by hand"), ("loose", "loose"), ("folded", "folded")) if d[key]]
     print(", ".join(facts))
-    pairs = "; ".join(" / ".join(p) for p in d["pairs"])
+    pairs = "; ".join(" / ".join(map(brief, p)) for p in d["pairs"])
     print(f"{d['overlaps']} overlaps: {pairs}" if d["overlaps"] else "nothing overlaps")
+    for line in picture_problems(read_file(path)[0], os.path.dirname(os.path.abspath(path))):
+        print(line)
     return 0
+
+
+def view(path, verb, who):
+    """Zoom in on a branch, or point at a bubble. Only the view moves: nothing in the file changes."""
+    m = parse(read_file(path)[0])
+    m.selected = selection(path) if THIS_WORD.search(who) else None
+    whole = verb == "zoom" and norm(who) in ("", "all", "out", "map", "the map", "whole map", "the whole map", "everything") and not (who and finder(m)(who))
+    chosen = [] if whole else many(m, who)
+    for b in chosen:
+        if folded_in(b):
+            raise Oops(f'"{called(b)}" is inside "{called(folded_in(b))}", which is folded: unfold {called(folded_in(b))} first')
+    place_of = {id(b): i for i, b in enumerate(m.all())}
+    if ask(path, **{verb: [[place_of[id(b)], plain(b.text)] for b in chosen[:60]]}).get("did") != verb:
+        raise Oops(OLDER)
+    print("showing the whole map" if whole else ("zoomed in on " if verb == "zoom" else "pointing at ") + names(chosen))
+    return 0
+
+
+THIS_WORD = re.compile(r"\b(this|selected|selection)\b", re.I)
+
+
+def says_this(line):
+    """Whether a command is about the bubble that is selected. In the text of a new bubble it is just a word."""
+    verb, _, rest = line.strip().partition(" ")
+    cut = {"add:": 0, "rename": rest.find(" > "), **dict.fromkeys(("add", "append", "picture", "image"), rest.find(":")), **dict.fromkeys(("change", "replace"), max(0, rest.find(":")))}.get(verb.lower(), -1)
+    return bool(THIS_WORD.search(rest[:cut] if cut >= 0 else rest))
+
+
+def selection(path):
+    """What the user has selected in the app: {"at": number in the file, "name": ...}, or in words why that is not known."""
+    try:
+        d = ask(path, selected=True)
+    except Oops as problem:
+        return str(problem)
+    if "selected" not in d:
+        return OLDER
+    return d["selected"] or ("the user is still writing in that bubble" if d.get("writing") else "no bubble is selected in the app: the user has to click on one first")
 
 
 def pick_file(args):
@@ -1088,7 +1678,7 @@ def split_commands(lines):
     for s in lines:
         if not s.strip():
             continue
-        if out and (s[0] in " \t" or re.match(r"[-*+]\s", s)):
+        if out and (s[0] in " \t" or re.match(r"(?:[-*+]|\d{1,3}[.)])\s", s)):
             out[-1][1].append(s)
         else:
             out.append((s, []))
@@ -1120,40 +1710,61 @@ def main(args):
     if rest and rest[0] == "snapshot":  # without a name: a temporary file, not in the user's folder
         name = " ".join(rest[1:]) or os.path.join(os.environ.get("TEMP") or os.path.expanduser("~"), file_key(path) + ".png")
         return look(path, name if name.lower().endswith(".png") else name + ".png")
-    later = []
-    with only_one(path):
-        result = work(args, path, rest, later)
-    for line in later:  # with the file free again: the page may be saving to it
-        result = main([path] + line.split(None, 1)) or result
-    return result
-
-
-def work(args, path, rest, later):
-    """Look at or change one map. Lines that only ask something go to `later`, to be answered after the changes."""
-    text, crlf, bom = read_file(path)
-    m, seen = parse(text), recall(path, "seen")
-    if rest and rest[0] in ("show", "find", "comments"):
-        what = " ".join(rest[1:])
-        if rest[0] == "find":
-            hits = [b for b in m.all() if norm(what) in norm(b.text) or any(norm(what) in norm(n) for n in b.notes)]
-            print("\n".join(" > ".join(plain(p.text) for p in chain(b)) for b in hits[:40]) or f'nothing with "{what}"')
-        elif rest[0] == "comments":
-            print("\n".join(comments(m)) or "no comments")
-        else:
-            depth = int(rest.pop()) if len(rest) > 1 and rest[-1].isdigit() else 99
-            name = " ".join(rest[1:])
-            print(show(m, look_up(m, name) if name else None, depth))
-        remember(path, "seen", text)
-        return 0
-
+    if rest and rest[0].lower() in ("zoom", "focus", "point"):
+        return view(path, "point" if rest[0].lower() == "point" else "zoom", " ".join(rest[1:]))
+    if rest and rest[0] in ("show", "find", "comments", "words"):
+        selected = selection(path) if rest[0] == "show" and THIS_WORD.search(" ".join(rest[1:])) else None
+        with only_one(path):
+            return tell(path, rest, selected)
     commands = split_commands([s for a in rest for s in a.split("\n")])
     if not commands and not sys.stdin.isatty():
         commands = split_commands(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace").replace("\r\n", "\n").split("\n"))
-    questions = [line for line, _ in commands if line.split()[0].lower() in ("show", "find", "comments", "check", "snapshot")]
-    later += [line.strip() for line in questions]
-    commands = [c for c in commands if c[0] not in questions]
-    if questions and not commands:
-        return 0
+    asks = [c for c in commands if c[0].split()[0].lower() in ("show", "find", "comments", "words", "check", "snapshot", "zoom", "focus", "point")]
+    commands, result = [c for c in commands if c not in asks], 0
+    if commands or not asks:
+        selected = selection(path) if any(says_this(line) for line, _ in commands) else None  # before the file is locked: the page may still be saving
+        with only_one(path):
+            result = work(path, commands, selected)
+    for line, _ in asks:  # answered after the changes, with the file free again
+        verb, _, about = line.strip().partition(" ")
+        result = main([path, verb.lower()] + (about.split() if verb.lower() == "show" else [about] if about else [])) or result
+    return result
+
+
+def tell(path, rest, selected=None):
+    """Answer a question about the map: show, find, comments or words."""
+    text = read_file(path)[0]
+    m, what = parse(text), " ".join(rest[1:])
+    m.selected = selected
+    if rest[0] == "find":
+        hits = [b for b in m.all() if norm(what) in norm(b.text) or any(norm(what) in norm(n) for n in b.notes + pictures_of(b))]
+        for b in hits[:40]:
+            spots = places(b.text, what) if len(plain(b.text)) > LONG else []
+            print(" > ".join(called(p) for p in chain(b)) + framed(b) + (": " + " / ".join(around(b.text, *at) for at in spots[:3]) if spots else ""))
+        if not hits:
+            print(f'nothing with "{what}"')
+    elif rest[0] == "words":
+        parts = many(m, what) if what else [m.root]
+        if len(parts) == 1 and parts[0].kids:
+            print(f"{called(parts[0])}: {count(parts[0]):,} words" if parts[0].parent else f"{count(parts[0]):,} words in the whole map")
+            parts = [] if len(parts[0].kids) == 1 and not parts[0].kids[0].kids else parts[0].kids
+        for b in parts[:40]:
+            print(("  " if len(parts) > 1 else "") + f"{brief(b.text) if b.kids or len(plain(b.text)) <= LONG else brief(b.text).rpartition(' (')[0]}: {count(b):,}" + ("" if len(parts) > 1 else " words"))
+    elif rest[0] == "comments":
+        print("\n".join(comments(m)) or "no comments")
+    else:
+        depth = int(rest.pop()) if len(rest) > 1 and rest[-1].isdigit() else 99
+        name = " ".join(rest[1:])
+        print(show(m, look_up(m, name) if name else None, depth))
+    remember(path, "seen", text)
+    return 0
+
+
+def work(path, commands, selected=None):
+    """Change one map in one go; without commands: show it."""
+    text, crlf, bom = read_file(path)
+    m, seen = parse(text), recall(path, "seen")
+    m.selected, folder = selected, os.path.dirname(os.path.abspath(path))
     changed_by_user = news(parse(seen), m) if seen is not None and seen != text else []
     if not commands:  # just looking
         print(show(m))
@@ -1162,17 +1773,10 @@ def work(args, path, rest, later):
         remember(path, "seen", text)
         return 0
 
-    if commands[0][0].strip().lower() == "undo":
-        before, after = recall(path, "before"), recall(path, "after")
-        if before is None or after is None:
-            raise Oops("nothing to undo")
-        if after != text:
-            raise Oops("not undone: the map was changed after your last call, and that would be lost")
-        write_file(path, before, crlf, bom)
-        remember(path, "seen", before)
-        os.remove(memory(path, "after"))
-        print("undone")
-        return again(path, commands[1:]) if commands[1:] else 0
+    back = re.fullmatch(r"undo(?:\s+(\d+))?(?:\s+(?:calls?|steps?|times))?", commands[0][0].strip(), re.I)
+    if back:
+        undo(path, text, crlf, bom, max(1, int(back[1] or 1)))
+        return work(path, commands[1:], selected) if commands[1:] else 0
 
     done, failed = [], []
     for line, block in commands:
@@ -1184,21 +1788,18 @@ def work(args, path, rest, later):
         if any(isinstance(t, str) for t in b.to):
             find = finder(m)
             b.to = [find(t) or t if isinstance(t, str) else t for t in b.to]
+        if b.dirty and "![" in b.text:
+            b.text = neat(b.text, folder)
     result = write(m)
     if done:
         now = read_file(path)[0]
         if now != text:  # another program changed it in the last few milliseconds: do it again on that version
-            return main(args) if rest else again(path, commands)
+            return work(path, commands, selected)
         write_file(path, result, crlf, bom)
-        remember(path, "before", text)
-        remember(path, "after", result)
+        keep_step(path, text, result, commands)
         remember(path, "seen", result)
-    report(done, failed, changed_by_user, m)
+    report(done + picture_problems(result, folder, text), failed, changed_by_user, m)
     return 1 if failed else 0
-
-
-def again(path, commands):
-    return main([path] + ["\n".join([line] + block) for line, block in commands])
 
 
 def report(done, failed, changed_by_user, m):
