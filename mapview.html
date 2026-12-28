@@ -56,6 +56,31 @@ header button svg{display:block;margin:3px 0}
 #cut{position:absolute;z-index:5;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:1px solid var(--faint);border-radius:50%;background:var(--bar);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.2)}
 #cut:hover{background:#c42b1c;border-color:#c42b1c;color:#fff}
 
+/* the quick menu round the cursor: a small ring of icons, open in the middle; words only at the one you point at */
+#ring{position:absolute;z-index:8;width:116px;height:116px;border-radius:50%;color:var(--fg);cursor:pointer;touch-action:none}
+#ring .face{position:absolute;inset:0;animation:pop .12s ease-out}
+#ring *{pointer-events:none}
+#ring.away{pointer-events:none;cursor:default}
+#ring.away i{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;pointer-events:auto}
+#ring.away .face{opacity:0;transition:opacity .12s}
+#ring.away .tip{display:none}
+@keyframes pop{from{opacity:0;transform:scale(.7)}}
+@media (prefers-reduced-motion:reduce){ #ring .face{animation:none} }
+#ring .band{position:absolute;inset:0;border:33px solid var(--bar);border-radius:50%;box-shadow:0 0 0 1px var(--faint),inset 0 0 0 1px var(--faint),0 3px 12px rgba(0,0,0,.24)}
+#ring .face>svg{position:absolute;inset:0;overflow:visible}
+#ring .slice{fill:transparent;transition:fill .08s,transform .08s;transform-origin:58px 58px}
+#ring .slice.on{fill:color-mix(in srgb, var(--accent) 34%, transparent)}
+#ring .slice.bad.on{fill:color-mix(in srgb, #e5484d 40%, transparent)}
+#ring .slice.tone.on{transform:scale(1.08)}
+#ring .do{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px}
+#ring .do svg{display:block}
+#ring .do.off{opacity:.3}
+#ring .do.auto{border-radius:50%;background:conic-gradient(#e06c5a,#e0b04a,#5ab072,#4a8fe0,#9a6ad8,#e06c5a)}
+#ring .tip{position:absolute;white-space:nowrap;padding:4px 9px;border-radius:7px;background:var(--bar);box-shadow:0 0 0 1px var(--faint),0 3px 12px rgba(0,0,0,.24);font-size:12px;line-height:16px}
+#ring .tip.off{color:var(--muted)}
+#stage:has(#ring:not([hidden],.away)) #cut{visibility:hidden}
+#ring kbd{font:10px/1 system-ui,"Segoe UI",sans-serif;color:var(--muted);border:1px solid var(--faint);border-radius:4px;padding:2px 5px;margin-left:7px}
+
 #note{width:min(340px, calc(100% - 16px));padding:10px;color:var(--muted)}
 #note b{color:var(--fg)}
 #note textarea{display:block;width:100%;margin-top:6px;resize:vertical;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--faint);border-radius:5px;padding:6px 8px;outline:none}
@@ -106,6 +131,7 @@ header button svg{display:block;margin:3px 0}
   <div id="gwide" class="grip" title="Drag to set the width (double-click: automatic)" hidden></div>
   <button id="cut" title="Remove this arrow (Delete)" aria-label="Remove this arrow" hidden>×</button>
   <div id="tools" class="pop" role="toolbar" aria-label="Selected bubble" hidden></div>
+  <div id="ring" role="menu" aria-label="Quick menu" hidden></div>
   <div id="note" class="pop" hidden>
     <b>Comment for the AI</b>
     <textarea id="ntext" rows="3" placeholder="What should the AI do with this bubble?"></textarea>
@@ -912,6 +938,7 @@ function refresh({ start = false, news = null, from = 'me', still = false } = {}
   if (news) for (const b of [...news.fresh, ...news.changed]) { const x = ids.get(b.id); if (x) x.v.flash = { t: now, fresh: news.fresh.includes(b) }; if (x && x.before !== undefined) { const words = long(x) && newWords(x.before, x.text); x.v.marks = words && words.length ? { text: x.text, words, until: now + MARKS } : null; if (x.v.marks) setTimeout(draw, MARKS + 30); delete x.before; } }
   if (news && news.fresh.length + news.changed.length) busy = now + FLASH;
   if (sel) sel = ids.has(sel) ? front(ids.get(sel)).id : 0;
+  if (ring && ring.gone()) closeRing();
   if (start) { sel = given = shown.length < 2 ? 1 : 0; showStart(); } else if (shape !== !!map.root.columns) { if (spot && inSpot().size) fitSpot(); else { spot = null; showStart(false); } } else if (!still) settle(news, from);
   shape = !!map.root.columns;
   glide(start || still);
@@ -1272,6 +1299,7 @@ function zoomAt(x, y, k){                               // zoom with this point 
   cam.x = x - (x - cam.x) * k / cam.k; cam.y = y - (y - cam.y) * k / cam.k; cam.k = k; draw(true);
 }
 stage.addEventListener('wheel', e => {
+  closeRing();
   if (e.target.closest('#note, #find')) return;
   e.preventDefault();
   const r = canvas.getBoundingClientRect(), px = e.deltaMode === 1 ? 33 : 1, dx = e.deltaX * px, dy = e.deltaY * px;
@@ -1288,7 +1316,7 @@ mini.addEventListener('pointerdown', e => { mini.setPointerCapture(e.pointerId);
 mini.addEventListener('pointermove', e => { if (mini.hasPointerCapture(e.pointerId)) miniMove(e); });
 
 // ================= 6. the mouse: select, drag, resize, connect =================
-let sel = 0, given = 0, grab = null, linking = null, picked = null;         // picked: the arrow that was clicked
+let sel = 0, given = 0, grab = null, linking = null, picked = null, press = null;         // picked: the arrow that was clicked; press: where a button went down and what was there, until it is dragged
 const fingers = new Map();
 const get = id => ids.get(id);
 
@@ -1313,7 +1341,8 @@ canvas.addEventListener('pointerdown', e => {
   if (fingers.size === 2) { const [a, b] = [...fingers.values()]; if (grab && grab.moved && grab.set) dropGrab(false); grab = { pinch: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), k: cam.k }; return; }
   const p = toMap(e), hit = pick(p.x, p.y);
   canvas.setPointerCapture(e.pointerId); sink.focus({ preventScroll: true });
-  if (linking) { const from = linking.from; linking = null; stage.style.cursor = ''; if (hit && hit.b && hit.b.id !== from) connect(from, hit.b.id); else draw(); hint(); return; }
+  if (linking) { const from = linking.from; linking = null; stage.style.cursor = ''; if (e.button !== 2 && hit && hit.b && hit.b.id !== from) connect(from, hit.b.id); else draw(); hint(); return; }
+  press = { x: e.clientX, y: e.clientY, p, hit };
   if (hit && hit.arrow) { select(0); picked = { from: hit.arrow.from.id, to: hit.arrow.to.id }; draw(); return; }
   if (hit && e.button === 0) select(hit.b.id);
   grab = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, hit, moved: false, b: hit && hit.part === 'bubble' && hit.b.parent && e.button === 0 ? hit.b : null };
@@ -1336,7 +1365,7 @@ canvas.addEventListener('pointermove', e => {
   const dx = e.clientX - grab.x, dy = e.clientY - grab.y;
   if (!grab.moved) {
     if (Math.hypot(dx, dy) < 5) return;
-    grab.moved = true; goal = null; hover = null;
+    grab.moved = true; goal = null; hover = null; press = null;
     if (grab.b) { grab.set = new Set(shownUnder(grab.b)); grab.from = [...grab.set].map(b => [b.v, b.v.x, b.v.y]); stage.style.cursor = 'grabbing'; } else { auto = false; stage.style.cursor = 'grabbing'; }
   }
   if (grab.b) { carry(e); atEdge(e); } else { cam.x = grab.cx + dx; cam.y = grab.cy + dy; draw(true); }
@@ -1364,7 +1393,7 @@ function release(e){
   if (g.moved && g.b) dropGrab(e.type === 'pointerup');
   else {
     grab = null;
-    if (!g.moved && e.type === 'pointerup') {
+    if (!g.moved && e.type === 'pointerup' && e.button !== 2) {          // the right button: see quickMenu
       const h = g.hit;
       if (!h) select(0);
       else if (h.part === 'fold') toggleFold(h.b.id);
@@ -1380,9 +1409,11 @@ canvas.addEventListener('pointercancel', release);
 canvas.addEventListener('dblclick', e => {
   const p = toMap(e), h = pick(p.x, p.y);
   if (h && h.b && h.part === 'bubble') startEdit(h.b.id, false, e);
-  else if (!h && map.root.columns && spotIn(p)) return;
-  else if (!h) newBubble(1, map.root.kids.length, { at: [Math.round(p.x / 10) * 10, Math.round(p.y / 10) * 10], loose: true });     // a thought that has no place yet
+  else if (!h) looseAt(p);
 });
+function looseAt(p){                                    // a thought that has no place yet
+  if (!map.root.columns || !spotIn(p)) newBubble(1, map.root.kids.length, { at: [Math.round(p.x / 10) * 10, Math.round(p.y / 10) * 10], loose: true });
+}
 
 function spotIn({ x, y }){                              // a double-click where the next bubble of a column, or the next column, would come
   const c = board.cols.find(c => x > c.l && x < c.r && y > c.b - 6 && y < c.b + 80), mains = map.root.kids.filter(c => !c.free && !c.at);
@@ -1483,6 +1514,13 @@ function detach(id, at = map.root.columns ? null : [midX(get(id)), midY(get(id))
 }
 function connect(from, to){                             // an arrow; a second time takes it away again
   change(() => { const a = get(from), b = get(to); if (!a || !b) return false; if (a.to.includes(b)) a.to = a.to.filter(t => t !== b); else a.to = [...a.to, b]; a.toNames = []; a.dirty = true; });
+}
+function startLink(id){ linking = { from: id }; stage.style.cursor = 'crosshair'; hint(); draw(); }
+const pointsTo = (from, to) => { const a = get(from), b = get(to); return !!a && !!b && a.to.includes(b); };
+function turnArrow(from, to){
+  if (!pointsTo(from, to)) return;
+  picked = { from: to, to: from };
+  change(() => { const a = get(from), b = get(to); if (!pointsTo(from, to)) return false; a.to = a.to.filter(t => t !== b); if (!b.to.includes(a)) b.to = [...b.to, a]; for (const x of [a, b]) { x.toNames = []; x.dirty = true; } });
 }
 
 // ----- the two handles on the selected bubble -----
@@ -1598,6 +1636,10 @@ function restyle(id, values, force){                    // colour, size, width, 
 }
 function resizeBy(id, f){ const b = get(id); if (b) { const size = clamp(Math.round(b.size * f * 10) / 10, .5, 6); restyle(id, { size, ...(b.width && !map.root.columns ? { width: Math.round(clamp(b.width * size / b.size, 40, 2000) / 10) * 10 } : {}) }); } }
 function toggleFold(id){ const b = get(id); if (b && b.kids.length) restyle(id, { folded: !b.folded }); }
+function foldAll(shut){                                 // the same as `fold all` and `unfold all` in mindmap.py
+  change(m => { const list = branch(m.root).filter(b => b.parent && b.folded !== shut && (b.kids.length || !shut)); for (const b of list) { b.folded = shut; b.dirty = true; } return list.length > 0; });
+  if (shut) wholeMap();
+}
 function remove(id){
   const b = get(id); if (!b) return;
   if (!b.parent) { toast('The middle bubble cannot be removed'); return; }
@@ -1620,6 +1662,8 @@ function addLines(id, s){                               // pasted or dictated te
   change(m => { const p = get(id) || m.root; if (p.folded) { p.folded = false; p.dirty = true; } for (const b of made.map(copy)) insert(p, p.kids.length, b); });
   select(first);
 }
+const RESTART = 'Close MD Viewer and open it again first: then you can paste pictures';
+const isOlder = () => fetch('__images', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"paths":[]}' }).then(r => r.status === 204, () => false);        // the program that runs is from before the pictures
 // A pasted picture becomes a file next to the map, in the folder images; one that is there already is only linked. It gets a bubble
 // under the selected one (next to it when that is a picture too), or it goes in the bubble you are writing in.
 async function keepPicture(file){                       // what the server made of it, or { error }: why not
@@ -1628,10 +1672,10 @@ async function keepPicture(file){                       // what the server made 
   if (file.size > 50e6) return { error: 'This picture is larger than 50 MB' };
   try {
     const r = await fetch('__paste' + (named ? `?name=${encodeURIComponent(file.name)}&time=${file.lastModified}` : ''), { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
-    if (r.status === 204) return { error: 'Close MD Viewer and open it again first: then you can paste pictures' };
+    if (r.status === 204) return { error: RESTART };
     const d = await r.json(); if (r.status !== 200) return { error: 'The picture could not be saved: ' + d.error };
     await ready(d.code); return d;
-  } catch { return { error: 'The picture could not be saved' }; }
+  } catch { return { error: await isOlder() ? RESTART : 'The picture could not be saved' }; }                     // an older one can hang up halfway a picture
 }
 const told = list => {                                  // what became of what was pasted, in one line
   const row = (what, on) => on.length ? what + on.map(d => d.path).join(', ') : '', good = list.filter(d => !d.error);
@@ -1674,7 +1718,7 @@ function buildTools(){
   add('A−', 'Smaller', () => resizeBy(id, 1 / 1.25)); add('A+', 'Bigger', () => resizeBy(id, 1.25));
   add(icon('M7 1.8l1.6 3.3 3.6.5-2.6 2.5.6 3.6L7 10l-3.2 1.7.6-3.6L1.8 5.6l3.6-.5z'), 'Make it stand out', () => restyle(id, { star: !b.star }), b.star);
   line();
-  add(icon('M2.5 11.5l8-8M5 3h6v6'), 'Arrow to another bubble', () => { linking = { from: id }; stage.style.cursor = 'crosshair'; hint(); draw(); });
+  add(icon('M2.5 11.5l8-8M5 3h6v6'), 'Arrow to another bubble', () => startLink(id));
   add(icon('M2 2.8h10v6.7H7L4 12V9.5H2z'), 'Comment for the AI (Ctrl+M)', () => openNote(id, -1));
   if (b.parent) add(icon('M6 1.8a4.2 4.2 0 100 8.4 4.2 4.2 0 000-8.4M9.1 9.1l3.3 3.3'), 'Zoom in on this branch, and back (Space)', () => zoomHere(id), !!spot && spot.ids.includes(id));
   if (b.kids.length && b.parent) add(icon(b.folded ? 'M7 4.2v5.6M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z' : 'M4.2 7h5.6M7 1.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z'), b.folded ? 'Show what is under it' : 'Hide what is under it', () => toggleFold(id));
@@ -1683,6 +1727,134 @@ function buildTools(){
   else if (b.parent) add(icon('M6.2 4.4l1.5-1.5a2.4 2.4 0 013.4 3.4L9.6 7.8M7.8 9.6l-1.5 1.5a2.4 2.4 0 01-3.4-3.4l1.5-1.5M4 2v1.6M2 4h1.6M10 12v-1.6M12 10h-1.6'), 'Detach: make it a loose bubble', () => detach(id));
   if (both) add(icon('M1.8 2.8h10.4v8.4H1.8zM5 5l4 4M9 5L5 9'), 'Take the picture out, keep the words', () => takePictures(id));
   if (b.parent) add(icon('M2.5 4h9M5.5 4V2.3h3V4M3.7 4l.6 7.7h5.4l.6-7.7'), 'Remove (Delete)', () => remove(id));
+}
+
+// ----- the quick menu round the cursor: right-click, or the menu key -----
+// What you can do is a list of { word, icon, say, keys, run }. `off`: not here, and why; `bad`: it takes something away; `stay`: the menu
+// stays open; a colour has a `tone` instead of a word. The first one is at the top, and everything always keeps its place in the wheel.
+const DRAWN = {                                         // on a grid of 24
+  under: 'M8.5 3h7a3.75 3.75 0 010 7.5h-7a3.75 3.75 0 010-7.5zM12 14v7.5M8.25 17.75h7.5', next: 'M6.25 8a4 4 0 010 8 4 4 0 010-8zM17.75 8.25v7.5M14 12h7.5',
+  hide: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.2a2.8 2.8 0 100 5.6 2.8 2.8 0 000-5.6zM4 3.5l16 17', show: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.2a2.8 2.8 0 100 5.6 2.8 2.8 0 000-5.6z',
+  zoom: 'M10.5 3.5a7 7 0 100 14 7 7 0 000-14zM15.6 15.6L21 21M10.5 7.7v5.6M7.7 10.5h5.6', back: 'M10.5 3.5a7 7 0 100 14 7 7 0 000-14zM15.6 15.6L21 21M7.7 10.5h5.6', find: 'M10.5 3.5a7 7 0 100 14 7 7 0 000-14zM15.6 15.6L21 21',
+  colour: 'M12 3s6.5 6.4 6.5 11a6.5 6.5 0 01-13 0C5.5 9.4 12 3 12 3z', remove: 'M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5.5M14 11v5.5', arrow: 'M5 19L19 5M9.5 5H19v9.5',
+  comment: 'M5 5h14a1.5 1.5 0 011.5 1.5v8A1.5 1.5 0 0119 16h-7l-4.5 4v-4H5a1.5 1.5 0 01-1.5-1.5v-8A1.5 1.5 0 015 5z', loose: 'M7.5 6h9a6 6 0 010 12h-9a6 6 0 010-12zM12 9v6M9 12h6',
+  branch: 'M5.5 9a3 3 0 010 6 3 3 0 010-6zM8.5 12h5M17.5 8.25v7.5M13.75 12h7.5', column: 'M4.5 4h4A1.5 1.5 0 0110 5.5v13A1.5 1.5 0 018.5 20h-4A1.5 1.5 0 013 18.5v-13A1.5 1.5 0 014.5 4zM17.5 8.25v7.5M13.75 12h7.5',
+  whole: 'M4 9V5.5A1.5 1.5 0 015.5 4H9M15 4h3.5A1.5 1.5 0 0120 5.5V9M20 15v3.5a1.5 1.5 0 01-1.5 1.5H15M9 20H5.5A1.5 1.5 0 014 18.5V15', columns: 'M4 4.5h3.5v15H4zM10.25 4.5h3.5v15h-3.5zM16.5 4.5H20v15h-3.5z',
+  undo: 'M8.5 5L4 9.5 8.5 14M4 9.5h10.5a5 5 0 010 10H11', turn: 'M8 4L4 8l4 4M4 8h13M16 12l4 4-4 4M20 16H7', tick: 'M5.5 12.5l4 4 9-9.5' };
+let ring = null;                                        // { x, y: its middle in the window; items, on: the one that is lit; gone(): what it is about is not there any more }
+const WHEEL = 58, HOLE = 25, ICONS = 41.5;              // half of its width, of the hole in the middle, and how far from there the icons are
+const drawn = (name, fill = 'none', size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${DRAWN[name]}" fill="${fill}" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const below = n => `the ${n === 1 ? 'one' : n.toLocaleString()} under it`;
+function forBubble(id, note){
+  const b = get(id), n = b.under, top = !b.parent, cols = !!map.root.columns, back = !!spot && spot.ids.includes(id), heads = map.root.kids.filter(c => c.kids.length), shut = top ? heads.length > 0 && heads.every(c => c.folded) : b.folded;
+  return [
+    { word: !top ? 'New bubble' : cols ? 'New column' : 'New branch', icon: 'under', say: !top ? 'New bubble under it' : cols ? 'New column at the end' : 'New branch from the middle', keys: 'Tab', run: () => childOf(id) },
+    { word: 'Next to it', icon: 'next', off: top && 'Nothing goes next to the title', say: 'New bubble next to it', keys: 'Enter', run: () => brotherOf(id) },
+    { word: (shut ? 'Show' : 'Hide') + (top ? ' all' : ''), icon: shut ? 'show' : 'hide', off: !n && 'Nothing is under it', say: !top ? `${shut ? 'Show' : 'Hide'} ${below(n)}` : shut ? 'Show what is hidden' : 'Show only the main branches', run: () => top ? foldAll(!shut) : restyle(id, { folded: !shut }) },
+    { word: top ? 'Whole map' : back ? 'Zoom out' : 'Zoom in', icon: top ? 'whole' : back ? 'back' : 'zoom', say: top ? 'The whole map in the window' : back ? 'Back to where you were' : 'Zoom in on this branch', keys: 'Space', run: () => zoomHere(id) },
+    { word: 'Colour', icon: 'colour', tint: b.tone, say: 'Another colour', stay: true, run: () => showColours(id) },
+    { word: 'Remove', icon: 'remove', bad: true, off: top && 'The title cannot be removed', say: n ? `Remove it and ${below(n)}` : 'Remove it', keys: 'Delete', run: () => remove(id) },
+    { word: 'Arrow', icon: 'arrow', say: 'Arrow to another bubble', run: () => startLink(id) },
+    { word: 'Comment', icon: 'comment', say: note < 0 ? 'Comment for the AI' : 'Change this comment', keys: note < 0 ? 'Ctrl+M' : '', run: () => openNote(id, note) },
+  ];
+}
+function forMap(p){                                     // an empty spot
+  const cols = !!map.root.columns, some = all.filter(b => b.parent && b.kids.length);
+  return [
+    { word: 'New bubble', icon: 'loose', say: 'New bubble in this place', run: () => looseAt(p) },
+    { word: cols ? 'New column' : 'New branch', icon: cols ? 'column' : 'branch', say: cols ? 'New column at the end' : 'New branch from the middle', keys: 'Tab', run: () => childOf(1) },
+    { word: 'Hide all', icon: 'hide', off: some.every(b => b.folded) && 'Nothing to hide', say: 'Show only the main branches', run: () => foldAll(true) },
+    { word: 'Show all', icon: 'show', off: !some.some(b => b.folded) && 'Nothing is hidden', say: 'Show what is hidden', run: () => foldAll(false) },
+    { word: 'Whole map', icon: 'whole', say: 'The whole map in the window', keys: 'Ctrl+0', run: wholeMap },
+    { word: cols ? 'Columns off' : 'Columns', icon: 'columns', say: cols ? 'Branches around the title' : 'Branches side by side', run: () => $('cols').click() },
+    { word: 'Undo', icon: 'undo', off: !undo.length && 'Nothing to undo', say: 'Undo', keys: 'Ctrl+Z', run: () => travel(undo, redo) },
+    { word: 'Find', icon: 'find', say: 'Find a bubble', keys: 'Ctrl+F', run: () => openFind() },
+  ];
+}
+const forArrow = (from, to) => [
+  { word: 'Turn around', icon: 'turn', say: 'Point the other way', run: () => turnArrow(from, to) },
+  { word: 'Remove', icon: 'remove', bad: true, say: 'Remove this arrow', keys: 'Delete', run: () => { picked = null; if (pointsTo(from, to)) connect(from, to); } },
+];
+function showColours(id){
+  const b = get(id); if (!ring || !b) return closeRing();
+  ring.items = [...COLORS.map(c => ({ tone: c, now: b.color === c, say: c[0].toUpperCase() + c.slice(1), run: () => restyle(id, { color: c }) })), { word: 'Auto', auto: true, now: !b.color, say: 'Automatic colour', run: () => restyle(id, { color: '' }) }];
+  fillRing();
+}
+function quickMenu(hit, x, y, p){                       // hit: what is there, as pick() says it; x, y: where in the window; p: the same place in the map
+  const b = hit && hit.b && get(hit.b.id); if (hit && hit.b && !b) return;
+  if (b) { select(b.id); openRing(x, y, forBubble(b.id, hit.part === 'note' ? hit.i : -1), () => !ids.has(b.id)); }
+  else if (hit) { const from = hit.arrow.from.id, to = hit.arrow.to.id; openRing(x, y, forArrow(from, to), () => !pointsTo(from, to)); }
+  else { select(0); openRing(x, y, forMap(p), () => false); }
+}
+function openRing(x, y, items, gone){             // as near to the cursor as the edges of the window allow
+  const el = $('ring'), place = (v, size) => size < 2 * WHEEL + 8 ? size / 2 : clamp(v, WHEEL + 4, size - WHEEL - 4);
+  clearTimeout(closeRing.h); el.hidden = true; el.className = ''; ring = { x: place(x, W), y: place(y, H), items, gone, on: -1 };
+  el.style.cssText = `left:${ring.x - WHEEL}px;top:${ring.y - WHEEL}px`; fillRing(); el.firstChild.style.transformOrigin = `${x - ring.x + WHEEL}px ${y - ring.y + WHEEL}px`;       // it grows out of the cursor
+  void el.offsetWidth; el.hidden = false;
+}
+function slicePath(a, b, r, R, round, gap){             // the part of a ring between two angles, with round corners and as wide a gap everywhere
+  const at = (angle, r) => `${tidy(WHEEL + Math.cos(angle) * r)} ${tidy(WHEEL + Math.sin(angle) * r)}`, from = r => a + gap / 2 / r, to = r => b - gap / 2 / r, big = b - a > Math.PI + .01 ? 1 : 0;
+  return `M${at(from(R) + round / R, R)}A${R} ${R} 0 ${big} 1 ${at(to(R) - round / R, R)}Q${at(to(R), R)} ${at(to(R - round), R - round)}L${at(to(r + round), r + round)}Q${at(to(r), r)} ${at(to(r) - round / r, r)}`
+    + `A${r} ${r} 0 ${big} 0 ${at(from(r) + round / r, r)}Q${at(from(r), r)} ${at(from(r + round), r + round)}L${at(from(R - round), R - round)}Q${at(from(R), R)} ${at(from(R) + round / R, R)}Z`;
+}
+function fillRing(){
+  const { items } = ring, turn = 2 * Math.PI / items.length; let slices = '', icons = '';
+  items.forEach((it, i) => {
+    const a = i * turn - Math.PI / 2, tone = it.tone ? ` tone" style="fill:${look.tone[it.tone].edge}` : '';
+    slices += `<path role="menuitem" aria-label="${it.say}"${it.off ? ' aria-disabled="true"' : ''} class="slice${it.bad ? ' bad' : ''}${tone}" d="${slicePath(a - turn / 2, a + turn / 2, HOLE + 3, WHEEL - 3, 5, 2)}"/>`;
+    if (it.icon || it.auto || it.now) icons += `<div class="do${it.off ? ' off' : ''}${it.auto ? ' auto' : ''}" style="left:${tidy(WHEEL + Math.cos(a) * ICONS)}px;top:${tidy(WHEEL + Math.sin(a) * ICONS)}px${it.now ? ';color:#fff' : ''}">${it.now ? drawn('tick') : it.icon ? drawn(it.icon, it.tint ? look.tone[it.tint].edge : 'none') : ''}</div>`;
+  });
+  $('ring').innerHTML = `<div class="face"><div class="band"></div><svg width="${2 * WHEEL}" height="${2 * WHEEL}">${slices}</svg>${icons}</div><div class="tip" hidden><span></span><kbd></kbd></div>`; light(-1);
+}
+function light(i){                                      // the one under the pointer, and next to it what it does
+  const it = ring.items[i], el = $('ring'), tip = el.lastChild, [say, keys] = tip.children; ring.on = it ? i : -1; el.style.cursor = it && it.off ? 'default' : '';
+  el.querySelectorAll('.slice').forEach((p, j) => p.classList.toggle('on', j === i && !it.off));
+  tip.hidden = !it; if (!it) return;
+  say.textContent = it.off || it.say; tip.classList.toggle('off', !!it.off); keys.textContent = !it.off && it.keys || ''; keys.hidden = !keys.textContent;
+  const a = (i / ring.items.length - .25) * 2 * Math.PI, w = tip.offsetWidth, h = tip.offsetHeight, far = WHEEL + 7, side = v => (clamp(v * 1.5, -1, 1) - 1) / 2, mid = clamp(ring.x - w / 2, 4, Math.max(4, W - w - 4));
+  const [x, y] = [[ring.x + Math.cos(a) * far + side(Math.cos(a)) * w, ring.y + Math.sin(a) * far + side(Math.sin(a)) * h], [mid, ring.y - far - h], [mid, ring.y + far]].find(([x, y]) => x >= 4 && y >= 4 && x + w <= W - 4 && y + h <= H - 4) || [mid, 4];       // no room there: above the ring, or below it
+  tip.style.left = `${Math.round(x - ring.x + WHEEL)}px`; tip.style.top = `${Math.round(y - ring.y + WHEEL)}px`;
+}
+function choose(i, e){
+  const it = ring.items[i]; if (!it || it.off) return;
+  if (!it.stay) closeRing(e);
+  it.run(); if (e && ring) light(sliceAt(e));
+}
+function closeRing(e){                                  // it fades. e: the click that chose something; in that spot it still catches the second half of a double-click
+  if (!ring) return;
+  const el = $('ring'), r = el.getBoundingClientRect(); ring = null; el.className = 'away'; clearTimeout(closeRing.h); closeRing.h = setTimeout(() => { el.hidden = true; }, 250);
+  if (e) el.insertAdjacentHTML('beforeend', `<i style="left:${e.clientX - r.left}px;top:${e.clientY - r.top}px"></i>`);
+}
+const sliceAt = e => { const r = stage.getBoundingClientRect(), x = e.clientX - r.left - ring.x, y = e.clientY - r.top - ring.y, n = ring.items.length; return Math.hypot(x, y) < HOLE ? -1 : Math.round((Math.atan2(y, x) / (2 * Math.PI) + 1.25) * n) % n; };
+$('ring').addEventListener('pointermove', e => { if (ring) light(sliceAt(e)); });
+$('ring').addEventListener('pointerleave', () => { if (ring) light(-1); });
+$('ring').addEventListener('mousedown', e => e.preventDefault());
+$('ring').addEventListener('click', e => { if (!ring || e.detail > 1) return; const i = sliceAt(e); if (i < 0) closeRing(); else { light(i); choose(i, e); } });
+document.addEventListener('pointerdown', e => { press = null; if (!e.target.closest('#ring')) closeRing(); }, true);          // before the map hears of it
+addEventListener('blur', () => closeRing());
+stage.addEventListener('contextmenu', e => {
+  if (e.target.closest('#ed, #note, #find')) return;    // in a text it is the menu for texts
+  e.preventDefault(); const q = press, b = get(sel); press = null;
+  if (e.target.closest('#ring')) return closeRing();
+  if (!map || editing) return;
+  if (e.button < 0) {                                   // the menu key: at the selected bubble
+    const on = b && b.v.on, x = on ? cam.x + midX(b) * cam.k : W / 2, y = on ? cam.y + midY(b) * cam.k : H / 2;
+    if (ring) closeRing(); else quickMenu(on ? { b } : null, x, y, { x: (x - cam.x) / cam.k, y: (y - cam.y) / cam.k });
+    if (ring) light(0);
+  } else if (q && !(e.buttons & 1 && e.pointerType !== 'touch') && Math.hypot(e.clientX - q.x, e.clientY - q.y) < 6) {
+    const r = canvas.getBoundingClientRect(); grab = null; quickMenu(q.hit, e.clientX - r.left, e.clientY - r.top, q.p);
+    if (ring) light(sliceAt(e));                        // near an edge the cursor is not in the middle: what it is on is lit at once
+  }
+});
+function ringKey(e){                                    // true: the key was for the menu. Any other key closes it and does what it always does
+  const n = ring.items.length, side = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'].indexOf(e.key), i = ring.on;
+  if (/^(Shift|Control|Alt|AltGraph|Meta|ContextMenu|F10)$/.test(e.key)) return true;
+  if (side >= 0 && !e.altKey && !e.ctrlKey) {           // to the one on that side, or a step in its direction
+    const goal = Math.round(side * n / 4) % n, way = (goal - i + n) % n; e.preventDefault(); light(i < 0 ? goal : way ? (i + (way <= n / 2 ? 1 : n - 1)) % n : i); return true;
+  }
+  if (i >= 0 && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); if (!e.repeat) choose(i); return true; }
+  closeRing(); if (e.key !== 'Escape') return false;
+  e.preventDefault(); return true;
 }
 
 // ----- comments for the AI -----
@@ -1744,6 +1916,7 @@ function stepTo(key){                                   // the nearest bubble in
   if (best) { select(best.id); reveal([best]); if (goal) startMove(); }
 }
 document.addEventListener('keydown', e => {
+  if (ring && ringKey(e)) return;
   const mod = e.ctrlKey || e.metaKey, key = e.key, typing = e.target.closest && e.target.closest('#note, #find');
   if (shell && mod && !e.altKey && shell.tabKey(e)) { e.preventDefault(); return; }
   if (key === 'F11' && shell) { e.preventDefault(); $('full').click(); return; }
@@ -1793,10 +1966,10 @@ function hint(){
   $('hint').textContent = linking ? 'Click the bubble the arrow should point to (Esc: cancel)'
     : editing ? 'Enter: done · Tab: done, and a bubble under it · Shift+Enter: new line · Esc: cancel'
     : spot ? 'Zoomed in on this branch · Space or Esc: back · Ctrl+0: the whole map'
-    : b && b.v.pics && b.parent ? `Type to write under the picture · Space: fill the window with it · drag its side ${cols ? 'to make the column wider' : 'or corner to make it larger'} · Enter: ${cols ? 'the next one' : 'bubble next to it'}`
+    : (b && b.v.pics && b.parent ? `Type to write under the picture · Space: fill the window with it · drag its side ${cols ? 'to make the column wider' : 'or corner to make it larger'} · Enter: ${cols ? 'the next one' : 'bubble next to it'}`
     : b && long(b) ? 'Double-click where you want to write · type to go on at the end · drag its side to make it wider or narrower · Tab: bubble under it'
-    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : cols && b.parent ? `Type to rewrite · Tab: bubble under it · Enter: the next one · drag to move${b.depth > 1 ? ' (more to the right: one level deeper)' : ''}, or out of the columns to put it aside` : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Space: zoom in · Ctrl+M: comment for the AI' : 'Tab: first bubble · double-click an empty spot: loose bubble')
-    : 'Click a bubble, or double-click it to write in it · double-click an empty spot for a loose bubble · scroll to zoom, drag to move';
+    : b ? (b.free ? 'Loose bubble: drag it onto another bubble to connect it · type to rewrite · Tab: bubble under it · Enter: another loose one' : cols && b.parent ? `Type to rewrite · Tab: bubble under it · Enter: the next one · drag to move${b.depth > 1 ? ' (more to the right: one level deeper)' : ''}, or out of the columns to put it aside` : b.parent ? 'Type to rewrite · Tab: bubble under it · Enter: bubble next to it · drag to move · Space: zoom in' : 'Tab: first bubble · double-click an empty spot: loose bubble')
+    : 'Double-click a bubble to write in it, or an empty spot for a loose bubble · scroll to zoom, drag to move') + ` · right-click: ${b ? 'more' : 'quick menu'}`;
 }
 function tally(){                                       // the words in what is selected, counted like Word does; of a heading: what is under it
   const b = get(sel), words = t => (plain(t).match(/\S+/g) || []).length, under = b => b.kids.reduce((n, c) => n + words(written(c)) + under(c), 0);
@@ -1846,7 +2019,7 @@ function applyFont(){ family = store.get('font', '') || 'system-ui,"Segoe UI",sa
 // Hooks the tab shell calls.
 window.flushSave = async () => { if (editing) commit(); for (let i = 0; i < 200 && (pending.length || saving !== null); i++) await new Promise(r => setTimeout(r, 25)); };
 window.onTabShown = () => { const first = !W; resize(); if (map && first) showStart(); draw(); sink.focus({ preventScroll: true }); lookNow(); checkArt(); };
-window.onTabHidden = () => { if (editing) commit(); if (asking) asking.abort(); };
+window.onTabHidden = () => { closeRing(); if (editing) commit(); if (asking) asking.abort(); };
 window.onSetting = (k, v) => { SETTINGS[k] = v; if (k === 'theme') applyTheme(); if (k === 'font') applyFont(); if (k === 'follow') $('follow').setAttribute('aria-pressed', v); };
 addEventListener('dragover', e => e.preventDefault());                                       // dropping a file must never navigate the app away from itself
 addEventListener('dragenter', () => { if (shell) shell.showDropZone(); });
@@ -1857,7 +2030,7 @@ addEventListener('pagehide', () => {
   navigator.sendBeacon('__bye');
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { draw(); lookNow(); checkArt(); } });
-new ResizeObserver(() => { if (resize()) { if (map && auto && spot) fitSpot(true); else if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
+new ResizeObserver(() => { closeRing(); if (resize()) { if (map && auto && spot) fitSpot(true); else if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
 
 applyTheme(); applyFont(); resize(); watch();
 sink.focus({ preventScroll: true });

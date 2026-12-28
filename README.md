@@ -50,6 +50,7 @@ In the map:
 |---|---|
 | Double-click a bubble, or select it and type | write in it (in a long text: where you clicked, or on at the end); Shift+Enter starts a new line |
 | Select a bubble | the top bar shows how many words are in it, or under it; of words you mark while writing, only those |
+| Right-click | a small ring of icons round the cursor; point at one and it says what it does. On a bubble: a new one under it or next to it, hide or show what is under it, zoom in, colour, remove, arrow, comment. On an empty spot: a new bubble there, a new branch, hide or show everything, the whole map, columns, undo, find. On an arrow: turn it around or remove it. The menu key opens it at the selected bubble |
 | Tab, Enter | new bubble under it, next to it |
 | Double-click an empty spot | loose bubble; it can carry a whole map of its own |
 | Drag | onto a bubble: under it; onto its top or bottom edge: before or after it; to an empty spot: pinned there |
