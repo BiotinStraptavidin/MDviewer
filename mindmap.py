@@ -43,8 +43,11 @@ HELP = """Change a mind map without reading or rewriting it. One command per lin
   add loose: Idea one | Idea two             loose bubbles, not connected to anything yet; the app parks them below the map
   layout columns                             main branches side by side, everything under them from top to bottom, the title as a
                                              heading; the app places all of it (layout columns 300: that wide; layout map: back)
+  layout rows                                every main branch is a row: its bubbles next to each other, the rest below those (rows 300)
+  layout org chart down                      the title on top and every level below the one before it; layout org chart right: the title
+                                             at the left and every level to the right of the one before it
   move Monocytes > Innate immunity           hang a bubble (and all under it) under another one
-  move Monocytes before Neutrophils          or: after, up, down, left, right (side of the middle; in columns one place along)
+  move Monocytes before Neutrophils          or: after, up, down, left, right (side of the middle; in another layout one place along)
   loose Low counts                           detach it (connect it again with: move Low counts > T cells)
   rename Low counts > Lymphopenia            a new text in the place of the old one
   change Abstract: two units > three units   only these words, in the text of Abstract or under it (nothing after the > takes them
@@ -94,7 +97,7 @@ class Bubble:
         self.kids, self.parent = [], None
         self.color, self.star, self.size, self.width = "", False, 1, 0
         self.at, self.shift, self.side, self.folded, self.loose = None, None, "", False, False
-        self.columns = 0  # on the title: the columns layout; 1 is the usual width, 300 is 300 wide
+        self.layout, self.wide = "", 0  # on the title: "" (around it), columns, rows, down or right (org charts); how wide a column or card is, 0: as usual
         self.to, self.to_names, self.check, self.notes, self.extra = [], [], None, [], ""
         self.head = 0  # a Markdown heading (##) used as a bubble
         self.raw, self.src, self.after, self.dirty = "", None, [], False
@@ -156,9 +159,14 @@ def with_words(text, words):
 
 def decoded(path):
     """A path as it is written in a file (my%20figure.png), as Windows knows it."""
+    def fits(m):  # what is not a letter stays as it is written
+        try:
+            return unquote(m[0], errors="strict")
+        except UnicodeDecodeError:
+            return m[0]
     if "%" in path:
         from urllib.parse import unquote
-        path = unquote(path)
+        path = re.sub(r"(?:%[0-9a-f]{2})+", fits, path, flags=re.I)
     return path.replace("\\", "/")
 
 
@@ -230,8 +238,10 @@ def read_options(body):
                 out["size"] = number(min(6, max(0.3, float(value))))
             elif key == "width":
                 out["width"] = int(min(2000, max(40, float(value))))
-            elif key == "columns":
-                out["columns"] = int(min(900, max(120, float(value)))) if value else 1
+            elif key in ("columns", "rows"):
+                out["layout"], out["wide"] = key, int(min(900, max(120, float(value)))) if value else 0
+            elif key == "orgchart" and value.lower() in ("", "down", "right"):
+                out["layout"], out["wide"] = value.lower() or "down", 0
             elif key in ("at", "shift"):
                 x, y = value.split(",")
                 out[key] = (number(x), number(y))
@@ -382,8 +392,13 @@ def name_of(b, find):
     return name
 
 
+def layout_of(b):
+    """The layout, as it is written on the title line."""
+    return f"orgchart={b.layout}" if b.layout in ("down", "right") else b.layout + (f"={b.wide}" if b.wide else "")
+
+
 def compose(b, name):
-    o = [f"columns={b.columns}" if b.columns > 1 else "columns"] if b.columns else []
+    o = [layout_of(b)] if b.layout else []
     if b.color:
         o.append(b.color)
     if b.star:
@@ -474,7 +489,7 @@ AUTO = ("blue", "green", "orange", "purple", "teal", "pink", "yellow", "red")  #
 
 def freeze_sides(m, leaving=None):
     """Write down the side and colour of every main branch, so moving one does not change the others.
-    The same rules as in the map view: the emptiest side, the least used colour. Columns have no sides."""
+    The same rules as in the map view: the emptiest side, the least used colour. Only a map around the title has sides."""
     used = {c: sum(k.color == c for k in m.root.kids if not k.loose) for c in AUTO}
     for k in m.root.kids:
         if not k.color and not k.loose and k is not leaving:
@@ -482,7 +497,7 @@ def freeze_sides(m, leaving=None):
             used[k.color] += 1
     mains = [k for k in m.root.kids if not k.at and not k.loose]
     left, right = (sum(k.side == s for k in mains) for s in ("left", "right"))
-    for k in [] if m.root.columns else mains:
+    for k in [] if m.root.layout else mains:
         if not k.side:
             k.side = "right" if right <= left else "left"
             k.dirty = True
@@ -888,6 +903,8 @@ def set_all(bubbles, **values):
 
 
 ONE_HIDDEN = "not possible: hiding or showing single bubbles. fold X hides everything under X, unfold X shows it; for one answer at a time, add them one by one"
+LAYOUTS = {"": "map around the middle", "columns": "columns", "rows": "rows", "down": "org chart (top down)", "right": "org chart (left to right)"}
+LAYOUT_HELP = "write it as: layout columns, layout rows (or columns 300, rows 300: that wide), layout org chart down, layout org chart right, or layout map"
 INSTEAD = {
     **dict.fromkeys(("hide", "cover", "reveal", "uncover"), ONE_HIDDEN),
     "label": "not possible: text on an arrow; put it in a bubble",
@@ -896,6 +913,7 @@ INSTEAD = {
     "insert": "change X: words that are there > the same words and the new ones; append X: ... puts it at the end",
     "highlight": "star X makes it stand out for good, point X lights it up for a few seconds",
     "undo": "undo goes on the first line of a call: undo, or undo 3 for the last three calls",
+    **dict.fromkeys(("columns", "rows", "orgchart", "org", "chart", "tree"), LAYOUT_HELP),
 }
 
 
@@ -982,7 +1000,7 @@ def run_command(m, line, block):
             take_out(b)
             b.at, b.shift, b.side, b.loose = None, None, "", True
             insert(m.root, len(m.root.kids), b)
-        return names(chosen) + ": loose, parked below the " + ("columns" if m.root.columns else "map")
+        return names(chosen) + ": loose, parked below the " + {"": "map", "down": "chart", "right": "chart"}.get(m.root.layout, m.root.layout)
     if verb == "rename":
         (b, *_), text = split_name(m, rest, " > ")
         old, was, fresh = called(b), words_in(b.text), read_line(Bubble(), text)
@@ -1007,7 +1025,7 @@ def run_command(m, line, block):
         who, _, value = rest.rpartition(" ")
         if not who:
             raise Oops(f"write it as: {verb} name value")
-        return restyle(verb, many(m, rest[:-len(value)].strip()), value.lower(), m.root.columns)
+        return restyle(verb, many(m, rest[:-len(value)].strip()), value.lower(), m.root.layout)
     if verb in ("star", "unstar"):
         return ("starred " if verb == "star" else "no star: ") + set_all(many(m, rest), star=verb == "star")
     if verb in ("tick", "untick"):
@@ -1048,35 +1066,47 @@ def run_command(m, line, block):
     raise Oops(INSTEAD.get(verb) or f'unknown command "{verb}" (py mindmap.py help lists them)')
 
 
+def layout_named(how):
+    """Which layout is meant, and the width behind it, as written. Also in the words people use: org chart, left to right."""
+    said = " ".join(w for w in re.findall(r"[a-z]+|\d+", how.lower()) if w not in ("view", "layout", "the", "a", "an", "as", "in", "from"))
+    m = re.fullmatch(r"(?:(columns?)|(rows?)|(?:mind ?)?map)(?: (\d+|auto|normal))?", said)
+    if m:
+        return "columns" if m[1] else "rows" if m[2] else "", m[3] or ""
+    m = re.fullmatch(r"(?:(?:org(?:ani[sz]ation(?:al)?)? ?)?(?:chart|tree)|org|organogram)? ?(?:(top down|top to bottom|down|vertical)|(left to right|left right|right|horizontal))?", said)
+    if not m or not said:
+        raise Oops(LAYOUT_HELP)
+    return "right" if m[2] else "down", ""
+
+
 def layout(m, how):
     """Which way the app places the bubbles. It does so afresh: places made by hand (at, nudge) are let go.
-    The same as the Columns button in the map view."""
-    way = re.fullmatch(r"(columns?|map)(?:\s+(\d+)|\s+(auto|normal))?", how.strip())
-    if not way:
-        raise Oops("write it as: layout columns, layout columns 300 (wide), or layout map")
-    r, on = m.root, way[1] != "map"
-    turn, let_go = on != bool(r.columns), []
+    The same as the Layout button in the map view."""
+    name, wide = layout_named(how)
+    r, let_go = m.root, []
+    turn = name != r.layout
     for b in m.all():
         if (b.at or b.shift) and (turn or not (b.loose and b.parent is r)):  # loose bubbles keep their place unless the layout changes
             let_go.append(b)
             b.at, b.shift, b.dirty = None, None, True
-    joined = [b for b in r.kids if b.loose] if on and all(b.loose for b in r.kids) else []
-    set_all(joined, loose=False)  # only loose bubbles: they are the columns
-    if on:
-        wide = int(way[2]) if way[2] else 1 if way[3] or turn else r.columns
-        r.columns = 1 if wide == 1 else min(900, max(120, wide))
-        if way[2] or way[3]:  # a width for all of them: also for a column that had its own
-            set_all([b for b in r.kids if b.width and not b.loose], width=0)
-    else:
-        r.columns = 0
-    r.dirty = True
-    mains = sum(not b.loose for b in r.kids)
-    return ((f"columns: {mains} main branches side by side, everything under them from top to bottom" if mains else "columns: every main branch becomes one") if on else "map: branches around the middle") + (
-        f"; {len(joined)} loose bubbles are now columns" if joined else "") + (
+    joined = [b for b in r.kids if b.loose] if name and all(b.loose for b in r.kids) else []
+    set_all(joined, loose=False)  # only loose bubbles: they are the main branches
+    if name in ("columns", "rows") and wide:  # a width for all of them: also for a column or card that had its own
+        mains = [b for b in r.kids if not b.loose]
+        set_all([b for b in (mains if name == "columns" else [c for b in mains for c in b.kids]) if b.width], width=0)
+    r.wide = min(900, max(120, int(wide))) if wide.isdigit() and name in ("columns", "rows") else 0 if turn or wide else r.wide
+    r.layout, r.dirty = name, True
+    n = sum(not b.loose for b in r.kids)
+    return {
+        "": "map: branches around the middle",
+        "columns": f"columns: {n} main branches side by side, everything under them from top to bottom" if n else "columns: every main branch becomes one",
+        "rows": f"rows: {n} main branches below each other, the bubbles of each one next to each other" if n else "rows: every main branch becomes one",
+        "down": "org chart, top down: the title on top, every level below the one before it",
+        "right": "org chart, left to right: the title at the left, every level to the right of the one before it",
+    }[name] + (f"; {len(joined)} loose bubbles are now {name if name in ('columns', 'rows') else 'main branches'}" if joined else "") + (
         f"; let go of {len(let_go)} place{'s' if len(let_go) > 1 else ''} made by hand (undo brings them back)" if let_go else "")
 
 
-def restyle(verb, bubbles, value, columns=False):
+def restyle(verb, bubbles, value, way=""):
     if verb in ("color", "colour"):
         value = "grey" if value == "gray" else "" if value in ("auto", "none") else value
         if value and value not in COLORS:
@@ -1091,8 +1121,9 @@ def restyle(verb, bubbles, value, columns=False):
         return names(bubbles) + f": size {sizes[0]}" + (f" to {sizes[-1]}" if len(sizes) > 1 else "")
     if verb == "width":
         width = 0 if value in ("auto", "normal", "0") else int(min(2000, max(40, as_number(value))))
-        if columns and width and not all(b.parent and len(chain(b)) == 1 for b in bubbles):
-            raise Oops("a column has one width: write width <main branch> 300, or layout columns 300 for all of them")
+        if way in ("columns", "rows") and width and not all(b.parent and len(chain(b)) <= (1 if way == "columns" else 2) for b in bubbles):
+            raise Oops("a column has one width: write width <main branch> 300, or layout columns 300 for all of them" if way == "columns"
+                       else "everything under one bubble of a row is as wide as that bubble: give that one a width, or all of them with layout rows 300")
         return set_all(bubbles, width=width) + f": width {width or 'automatic'}"
     if value in ("auto", "0,0"):
         return set_all(bubbles, at=None, shift=None) + ": placed by the app"
@@ -1137,22 +1168,30 @@ def move_next_to(m, movers, other, word):
     return f"{names(movers)} -> {word} {plain(other.text)}"
 
 
+SIDEWAYS = {  # in which layouts bubbles stand next to each other: on which levels (1: the main branches), and what to say for the others
+    "columns": ((1,), "in columns, left and right are for main branches; put it in another column with: move X > Y, or move X after Y"),
+    "rows": ((2,), "in rows, left and right are for the bubbles right under a main branch; here it is up or down, or: move X > Y, move X after Y"),
+    "down": ((1, 2), "in this chart, left and right are for the main branches and what is right under them; here it is up or down, or: move X > Y"),
+    "right": ((), "in this chart, bubbles under the same one stand above each other: up or down, or: move X > Y"),
+}
+
+
 def move_step(m, movers, way):
+    lies = m.root.layout
     for b in reversed(movers) if way in ("down", "right") else movers:
         if b.parent is None:
             raise Oops("the middle bubble cannot be moved")
-        row_of_mains = bool(m.root.columns) and b.parent is m.root and not b.loose
-        if way in ("left", "right") and m.root.columns and not row_of_mains:
-            raise Oops("in columns, left and right are for main branches; put it in another column with: move X > Y, or move X after Y")
-        if way in ("left", "right") and (b.parent is not m.root or b.loose):
+        if way in ("left", "right") and lies and (b.loose or len(chain(b)) not in SIDEWAYS[lies][0]):
+            raise Oops(SIDEWAYS[lies][1])
+        if way in ("left", "right") and not lies and (b.parent is not m.root or b.loose):
             raise Oops("left and right are for main branches; " + ("connect it first with move, or place it with at" if b.loose else "use nudge for other bubbles"))
         if b.parent is m.root and not b.loose:
             freeze_sides(m)
-        if way in ("left", "right") and not row_of_mains:
+        if way in ("left", "right") and not lies:
             set_all([b], side=way, at=None, shift=None)
             continue
         later = way in ("down", "right")
-        row = [k for k in b.parent.kids if not k.at and (k.side == b.side or row_of_mains) and k.loose == b.loose]
+        row = [k for k in b.parent.kids if not k.at and (lies or k.side == b.side) and k.loose == b.loose]
         i = next((n for n, k in enumerate(row) if k is b), 0) + (1 if later else -1)
         if 0 <= i < len(row):
             other, parent = row[i], b.parent
@@ -1190,7 +1229,7 @@ def count(b):
 
 def describe(b, full=False):
     box = "" if b.check is None else "[x] " if b.check else "[ ] "
-    style = ["columns"] * bool(b.columns) + [b.color] * bool(b.color) + ["star"] * b.star + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
+    style = [layout_of(b)] * bool(b.layout) + [b.color] * bool(b.color) + ["star"] * b.star + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
     arrows = [f'to="{brief(t) if isinstance(t, str) else called(t)}"' for t in b.to]
     notes = "".join(f"  [comment: {n}]" for n in b.notes)
     return box + (b.text if full else called(b) + framed(b)) + (" {" + " ".join(style + arrows) + "}" if style or arrows else "") + notes
@@ -1309,7 +1348,7 @@ def news(old, new):
     now = {id(o): n for n in new.all() for o in [was.get(id(n))] if o}
     own = {id(b): (b.color, b.side) for b in old.root.kids}
     freeze_sides(old)  # moving a main branch makes the app write down all sides and colours: that is not the user's doing
-    moved, renamed, added, looks, turned = [], [], [], {}, bool(old.root.columns) != bool(new.root.columns)
+    moved, renamed, added, looks, turned = [], [], [], {}, old.root.layout != new.root.layout
     is_loose = lambda b, m: b.loose and b.parent is m.root
     look = lambda say, b: looks.setdefault(say, []).append(b)
     for n in new.all():
@@ -1337,7 +1376,7 @@ def news(old, new):
         color, side = own.get(id(o), (o.color, o.side))
         if n.color not in (color, o.color):
             look(f"coloured {n.color}" if n.color else "automatic colour", n)
-        if n.side and n.side not in (side, o.side) and not new.root.columns:
+        if n.side and n.side not in (side, o.side) and not new.root.layout:
             look(f"moved to the {n.side} side", n)
         if n.star != o.star:
             look("starred" if n.star else "star taken off", n)
@@ -1356,8 +1395,9 @@ def news(old, new):
         renamed += [f'drew an arrow from "{name}" to "{brief(t)}"' for t in ends if t not in old_ends]
         renamed += [f'took away the arrow from "{name}" to "{brief(t)}"' for t in old_ends if t and t not in ends]
     gone = [f'removed "{called(o)}"' for o in old.all() if id(o) not in now and id(o.parent) in now]
-    first = [] if old.root.columns == new.root.columns else [
-        "switched to columns" if turned and new.root.columns else "switched from columns to the map layout" if turned else "changed the width of the columns"]
+    said = {name: "an " * (name in ("down", "right")) + what for name, what in LAYOUTS.items()}
+    first = [f"switched to {said[new.root.layout]}" if new.root.layout else f"switched from {said[old.root.layout]} to the map layout"] if turned else [
+        f"changed the width of the {new.root.layout}"] if old.root.wide != new.root.wide else []
     return first + moved + renamed + added + gone + [f"{say}: {names(b)}" for say, b in looks.items()]
 
 
@@ -1383,7 +1423,7 @@ def guide():
     """The first line of every new map: tells any AI that opens the file how it works."""
     return (
         '<!-- MIND MAP for MD Viewer. Every "- " line is a bubble, indented under its parent. Options in one {...} at the end of a line: '
-        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow); on the title line: columns (main branches side by side). '
+        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow); on the title line the layout: columns, rows, orgchart=down or orgchart=right. '
         'A picture in this folder: ![what it shows](images/name.png). Change single lines, never rewrite the file: '
         f'the user edits it too. Fastest, without reading the map: {command()} help -->'
     )
@@ -1614,7 +1654,7 @@ def look(path, picture=""):
         with open(picture, "wb") as f:
             f.write(base64.b64decode(d["picture"]))
         print("saved", os.path.abspath(picture))
-    facts = ["columns" if d["columns"] else "map around the middle", f"{d['width']} x {d['height']}"]
+    facts = [LAYOUTS.get(d.get("layout"), "columns" if d["columns"] else LAYOUTS[""]), f"{d['width']} x {d['height']}"]
     facts += [f"{d[key]} {say}" for key, say in (("placed", "placed by hand"), ("loose", "loose"), ("folded", "folded")) if d[key]]
     print(", ".join(facts))
     pairs = "; ".join(" / ".join(map(brief, p)) for p in d["pairs"])
