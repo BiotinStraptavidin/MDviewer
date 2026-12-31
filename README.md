@@ -29,9 +29,9 @@ A map is still a Markdown file, with one line per bubble. "New mind map" (Ctrl+N
 ```
 
 The title is the bubble in the middle, and a bubble hangs under the line it is indented under. Options go in one `{...}` block
-at the end of a line: a colour (red orange yellow green teal blue purple pink grey), `star`, `size=1.5`, `width=300`, `folded`,
-`loose` (not connected), `left` or `right` (side of the middle), `to="Other bubble"` (an arrow), `at=400,-200` (pinned that far
-from its parent) and `shift=60,-40` (nudged from its automatic place). The app places all other bubbles itself.
+at the end of a line: a colour (red orange yellow green teal blue purple pink grey), `star`, `box=none` (what its box looks like, see
+below), `size=1.5`, `width=300`, `folded`, `loose` (not connected), `left` or `right` (side of the middle), `to="Other bubble"` (an
+arrow), `at=400,-200` (pinned that far from its parent) and `shift=60,-40` (nudged from its automatic place). The app places all other bubbles itself.
 
 It can do that in five ways. The Layout button switches between them, and the title line of the file says which one it is:
 
@@ -45,6 +45,11 @@ It can do that in five ways. The Layout button switches between them, and the ti
 
 `columns=300` makes every column 300 wide, and `width=300` on a main branch only that one. `rows=300` and `width=300` do the same for the
 bubbles in a row, with all that is under them.
+
+The boxes have five looks: `round` (as usual), `square`, `outline` (only the edge), `line` (the words stand on a line) and `none` (only
+the words). The Boxes button changes the whole map, the box in the toolbar one bubble. `{box=none}` in the file is that bubble alone,
+`{boxes=none}` everything under it, and on the title line that is the whole map. `{main=round boxes=none}` on the title line: only the main
+branches have a box. A look is only paint: nothing gets another size or place, so you can try them all.
 
 A bubble can also hold a whole text, such as an abstract: `<br>` starts a new line in it and `**bold**` makes a heading. It is then set
 like a page: normal letters, from the left, in a box (or a column) that gets wider as the text gets longer.
@@ -63,11 +68,12 @@ In the map:
 | Double-click an empty spot | loose bubble; it can carry a whole map of its own |
 | Drag | onto a bubble: under it; onto its top or bottom edge: before or after it; to an empty spot: pinned there |
 | Layout | the five layouts as icons; point at one and it says its name. Another layout places everything afresh; choose the old one again and the bubbles you placed by hand are back in their places (until you close the map) |
+| Boxes | the looks as icons: round, square, only the edge, on a line, no box, or only the main branches in a box. They stay open, so that you can try them. A bubble with a look of its own keeps it, until you choose the same one once more |
 | Drag, in the other four layouts | between two bubbles, onto one, or far away to put it aside; a whole column or row to another place. In a list, more to the right is one level deeper |
 | Arrows, Alt+arrows | select the next bubble; move the selected one a place along |
 | Ctrl+V | a screenshot or a copied picture: a new bubble under the selected one, or in the bubble you are writing in; lines of text: a bubble for each |
 | Handles on the selected bubble | size and width; a picture grows along |
-| Toolbar | colour, size, star, arrow, comment for the AI, fold, detach, take the picture out, remove |
+| Toolbar | colour, size, star, what its box looks like (with a switch for everything under it), arrow, comment for the AI, fold, detach, take the picture out, remove |
 | Ctrl+M | comment for the AI |
 | Scroll, drag, Ctrl+0 | zoom, move, show the whole map |
 | Space | zoom in on the selected branch and dim the rest, or fill the window with a picture; Space or Esc goes back |
@@ -92,7 +98,10 @@ In a long text, `change Abstract: two centres > three centres` and `append Abstr
 map marks the new words in green for a while. `words` counts them per branch, `tick` ticks a box.
 
 One command can act on many bubbles (`color level 2 grey`, `fold all`, `star T cells/*`, `color *Ben* green`), and `layout rows` or
-`layout org chart down` places the whole map. `undo 3` takes back the last three calls, unless you changed something in between.
+`layout org chart down` places the whole map. `box all none` takes all boxes away, `box level 1 square` changes those of the main branches. `undo 3` takes back the last three calls, unless you changed something in between.
+
+A new map is one call as well: `py mindmap.py new "Sepsis" sepsis.map.md`, with its bubbles on the lines below, and `open` as the last
+line to show it.
 
 While a map is open in the app, the AI can also use what is on screen: `this` is the bubble you selected (`star this`), `zoom T cells`
 fills the window with one branch and dims the rest, `point Lactate` lights a bubble up for a few seconds, `check` tells how large the

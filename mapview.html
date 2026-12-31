@@ -21,6 +21,8 @@ button{font:inherit}
 header{display:flex;align-items:center;gap:10px;padding:7px 16px;background:var(--bar);border-bottom:1px solid var(--faint);color:var(--muted);flex:none}
 header .name{color:var(--fg);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 header .info,header .save{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header #info{flex-shrink:99999}                        /* too little room: the time gives way first, then the name (it is in the tab too) */
+header #count,header .save{flex-shrink:0}
 .dot{width:8px;height:8px;border-radius:50%;background:#2da44e;flex:none;transition:transform .2s}
 .dot.off{background:#cf222e}
 .dot.hit{transform:scale(1.8)}
@@ -30,9 +32,9 @@ header button:hover{border-color:var(--gutter)}
 header button:disabled{opacity:.4;cursor:default}
 header button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
 header button svg{display:block;margin:3px 0}
-header #layout{display:flex;align-items:center;gap:6px}
-header #layout svg{margin:0}
-header #layout[aria-expanded=true]{border-color:var(--accent)}
+header #layout,header #boxes{display:flex;align-items:center;gap:6px}
+header #layout svg,header #boxes svg{margin:0}
+header [aria-expanded=true]{border-color:var(--accent)}
 
 #stage{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;user-select:none}
 #map{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -46,7 +48,7 @@ header #layout[aria-expanded=true]{border-color:var(--accent)}
 #tools{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:1px;padding:3px;left:50%;top:10px;transform:translateX(-50%);width:max-content;max-width:calc(100% - 16px)}
 #tools button{display:flex;align-items:center;justify-content:center;min-width:27px;height:27px;padding:0 5px;border:0;border-radius:6px;background:none;color:var(--fg);cursor:pointer;font-weight:600}
 #tools button:hover{background:color-mix(in srgb, var(--fg) 9%, transparent)}
-#tools button[aria-pressed=true]{background:color-mix(in srgb, var(--accent) 22%, transparent)}
+#tools button[aria-pressed=true],#tools button[aria-expanded=true]{background:color-mix(in srgb, var(--accent) 22%, transparent)}
 #tools i{width:1px;height:18px;background:var(--faint);margin:0 4px}
 #tools .tone{min-width:20px;padding:0 3px}
 #tools .tone span{width:13px;height:13px;border-radius:50%;border:1px solid rgba(0,0,0,.18)}
@@ -81,17 +83,18 @@ header #layout[aria-expanded=true]{border-color:var(--accent)}
 #ring .do.off{opacity:.3}
 #ring .do.here{color:var(--accent)}
 #ring .do.auto{border-radius:50%;background:conic-gradient(#e06c5a,#e0b04a,#5ab072,#4a8fe0,#9a6ad8,#e06c5a)}
-#ring .tip,#layouts .tip{position:absolute;white-space:nowrap;padding:4px 9px;border-radius:7px;background:var(--bar);box-shadow:0 0 0 1px var(--faint),0 3px 12px rgba(0,0,0,.24);font-size:12px;line-height:16px}
+#ring .tip,#strip .tip{position:absolute;white-space:nowrap;padding:4px 9px;border-radius:7px;background:var(--bar);box-shadow:0 0 0 1px var(--faint),0 3px 12px rgba(0,0,0,.24);font-size:12px;line-height:16px}
 #ring .tip.off{color:var(--muted)}
 #stage:has(#ring:not([hidden],.away)) #cut{visibility:hidden}
 #ring kbd{font:10px/1 system-ui,"Segoe UI",sans-serif;color:var(--muted);border:1px solid var(--faint);border-radius:4px;padding:2px 5px;margin-left:7px}
 
-/* the layouts, under their button: icons only, and the name of the one you point at */
-#layouts{display:flex;gap:1px;padding:3px;top:6px;z-index:8;color:var(--fg)}
-#layouts button{display:flex;align-items:center;justify-content:center;width:32px;height:28px;padding:0;border:0;border-radius:6px;background:none;color:inherit;cursor:pointer;outline:none}
-#layouts button:hover,#layouts button:focus-visible{background:color-mix(in srgb, var(--fg) 9%, transparent)}
-#layouts button[aria-checked=true]{color:var(--accent);background:color-mix(in srgb, var(--accent) 16%, transparent)}
-#layouts .tip{top:calc(100% + 6px);pointer-events:none}
+/* the layouts and the looks of the boxes, under their button: icons only, and the name of the one you point at */
+#strip{display:flex;gap:1px;padding:3px;top:6px;z-index:8;color:var(--fg)}
+#strip button{display:flex;align-items:center;justify-content:center;width:32px;height:28px;padding:0;border:0;border-radius:6px;background:none;color:inherit;cursor:pointer;outline:none}
+#strip button:hover,#strip button:focus-visible{background:color-mix(in srgb, var(--fg) 9%, transparent)}
+#strip button[aria-checked=true]{color:var(--accent);background:color-mix(in srgb, var(--accent) 16%, transparent)}
+#strip .tip{top:calc(100% + 6px);pointer-events:none}
+#strip i{width:1px;height:18px;margin:5px 4px;background:var(--faint)}
 
 #note{width:min(340px, calc(100% - 16px));padding:10px;color:var(--muted)}
 #note b{color:var(--fg)}
@@ -114,7 +117,9 @@ header #layout[aria-expanded=true]{border-color:var(--accent)}
 #gone{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-style:italic;pointer-events:none}
 #toast{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);z-index:9;background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:.93}
-@media (max-width:760px){ header .info,header .save,#hint,#mini{display:none} header{padding:7px 8px;gap:6px;overflow-x:auto} }
+@media (max-width:1000px){ header #layout,header #boxes{font-size:0;gap:0} }
+@media (max-width:900px){ header .info,header .save{display:none} }
+@media (max-width:760px){ #hint,#mini{display:none} header{padding:7px 8px;gap:6px;overflow-x:auto} }
 </style>
 </head>
 <body>
@@ -130,6 +135,7 @@ header #layout[aria-expanded=true]{border-color:var(--accent)}
   <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 10 5 7.5 7.5M10 5H5a3 3 0 0 0 0 6h2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="follow" aria-pressed="false" title="Move the view to changes made by the AI">Follow edits</button>
   <button id="layout" title="Mind map, org chart, columns or rows" aria-haspopup="menu" aria-expanded="false"><svg width="15" height="15"></svg>Layout</button>
+  <button id="boxes" title="Round, square or no boxes" aria-haspopup="menu" aria-expanded="false"><svg width="15" height="15"></svg>Boxes</button>
   <button id="astext" title="Show this map as text (with Review and the editor)">Text</button>
   <button id="theme" title="Light / dark">◐ Auto</button>
   <button id="full" title="Full screen (F11)">⛶</button>
@@ -144,7 +150,7 @@ header #layout[aria-expanded=true]{border-color:var(--accent)}
   <button id="cut" title="Remove this arrow (Delete)" aria-label="Remove this arrow" hidden>×</button>
   <div id="tools" class="pop" role="toolbar" aria-label="Selected bubble" hidden></div>
   <div id="ring" role="menu" aria-label="Quick menu" hidden></div>
-  <div id="layouts" class="pop" role="menu" aria-label="Layout" hidden></div>
+  <div id="strip" class="pop" role="menu" hidden></div>
   <div id="note" class="pop" hidden>
     <b>Comment for the AI</b>
     <textarea id="ntext" rows="3" placeholder="What should the AI do with this bubble?"></textarea>
@@ -188,7 +194,9 @@ const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'p
 const COMMENT = /<!--[\s\S]*?-->/g, NOTE = /^<!--\s*NOTE FOR AI(?:\s*\(about "[^"]*"\))?\s*:?\s*([\s\S]*?)\s*-->$/;
 const BULLET = /^(\s*)([-*+]|\d{1,3}[.)])(?:\s+([\s\S]*))?$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 
-const bubble = p => Object.assign({ id: 0, text: '', mark: '- ', indent: '', kids: [], parent: null, color: '', star: false, size: 1, width: 0,
+// What the box of a bubble looks like. `box` is for that bubble alone, `boxes` for everything under it, `main` on the title line for the main branches.
+const FORMS = ['round', 'square', 'outline', 'line', 'none'];              // outline: only its edge; line: the words stand on a line; none: only the words
+const bubble = p => Object.assign({ id: 0, text: '', mark: '- ', indent: '', kids: [], parent: null, color: '', star: false, box: '', main: '', boxes: '', size: 1, width: 0,
   at: null, shift: null, side: '', folded: false, loose: false, layout: '', wide: 0, to: [], toNames: [], check: null, notes: [], extra: '', head: 0,
   raw: '', src: null, after: [], dirty: false, draft: false, v: null }, p);
 // ![Survival](figures/km.png) is a picture: a file next to the map. A bubble has its pictures on top and its words under them; without
@@ -228,6 +236,8 @@ function readOptions(body){                            // the inside of {...}; n
     else if (key === 'width' && num) out.width = Math.trunc(clamp(+val, 40, 2000));
     else if ((key === 'columns' || key === 'rows') && (!val || num)) { out.layout = key; out.wide = val ? Math.trunc(clamp(+val, 120, 900)) : 0; }       // 0: the usual width
     else if (key === 'orgchart' && /^(down|right)?$/i.test(val)) { out.layout = val.toLowerCase() || 'down'; out.wide = 0; }
+    else if ((key === 'box' || key === 'boxes' || key === 'main') && FORMS.includes(val.toLowerCase())) out[key] = val.toLowerCase();
+    else if (key === 'boxless' && !val) out.box = 'none';
     else if ((key === 'at' || key === 'shift') && /^-?[\d.]+,-?[\d.]+$/.test(val)) out[key] = val.split(',').map(x => tidy(+x));
     else if (key === 'to' && val) to.push(val);
     else return null;
@@ -303,6 +313,7 @@ function compose(b, name){
   if (b.layout) o.push(b.layout === 'down' || b.layout === 'right' ? 'orgchart=' + b.layout : b.layout + (b.wide ? '=' + b.wide : ''));
   if (b.color) o.push(b.color);
   if (b.star) o.push('star');
+  for (const k of ['box', 'main', 'boxes']) if (b[k]) o.push(k + '=' + b[k]);
   if (b.size !== 1) o.push('size=' + b.size);
   if (b.width) o.push('width=' + b.width);
   if (b.side) o.push(b.side);
@@ -364,15 +375,16 @@ let saving = null;
 function index(){
   ids = new Map(); all = []; shown = []; linked = [];
   way = map.root.layout; cards = way === 'columns' || way === 'rows'; inside = cards || way === 'down'; const own = way === 'rows' ? 2 : 1;
-  const walk = (b, depth, hidden) => {
+  const walk = (b, depth, hidden, form, below) => {      // form and below: the look of this one, and of what is under it, when they have none of their own
+    b.given = form; b.rest = below; b.form = b.box || form; below = b.boxes || below;
     b.depth = depth; b.under = 0; b.free = b.loose && depth === 1; b.col = depth > own ? b.parent.col : depth ? b : null; ids.set(b.id, b); all.push(b);        // free: not connected to anything (yet); col: the one that says how wide it is: the main branch it is in, in rows the card
     b.v = views.get(b.id); if (!b.v) views.set(b.id, b.v = { on: false, x: 0, y: 0 });
     if (b.col === b) b.most = 0; if (depth) b.col.most = Math.max(b.col.most, lengthOf(b), b.text.includes('![') && apart(b.text).pics.length ? 301 : 0);                 // the longest text in a main branch (or card): how wide it is
     if (!hidden) shown.push(b);
     if (b.to.length) linked.push(b);
-    for (const c of b.kids) { c.parent = b; walk(c, depth + 1, hidden || b.folded); b.under += 1 + c.under; }
+    for (const c of b.kids) { c.parent = b; walk(c, depth + 1, hidden || b.folded, !depth && b.main || below, below); b.under += 1 + c.under; }
   };
-  walk(map.root, 0, false);
+  walk(map.root, 0, false, cards ? 'head' : map.root.main || map.root.boxes || 'round', 'round');           // the title of columns and rows is a heading, unless it has a look of its own
 }
 
 // Every change is a function that looks its bubbles up by id, so it can be done again on a newer
@@ -402,7 +414,7 @@ function alike(x, y){                                   // how much two texts lo
   let same = 0; for (const [p, n] of x.m) same += Math.min(n, y.m.get(p) || 0);
   return 2 * same / (x.n + y.n);
 }
-const lookOf = b => JSON.stringify([b.text, b.color, b.star, b.size, b.width, b.notes, b.check]);
+const lookOf = b => JSON.stringify([b.text, b.color, b.star, b.box, b.size, b.width, b.notes, b.check]);
 
 // Give every bubble in a new version of the file the identity it had in the old one, so it stays the
 // same thing on screen: it moves or changes instead of vanishing and coming back.
@@ -427,7 +439,7 @@ function adopt(old, now){
   };
   match(old.root, now.root);
   const lost = new Map();                               // the same words somewhere else: moved
-  for (const o of branch(old.root)) if (!used.has(o.id)) { const k = norm(o.text); lost.has(k) ? lost.get(k).push(o) : lost.set(k, [o]); }
+  for (const o of branch(old.root)) if (!o.draft && !used.has(o.id)) { const k = norm(o.text); lost.has(k) ? lost.get(k).push(o) : lost.set(k, [o]); }
   for (const n of branch(now.root)) if (!n.id) { const o = (lost.get(norm(n.text)) || []).find(x => !used.has(x.id)); if (o) { pair(o, n); match(o, n); } }
   for (const n of branch(now.root)) {
     if (!n.id) { n.id = nextId++; fresh.push(n); } else if (n.was && lookOf(n) !== lookOf(n.was)) { changed.push(n); if (n.was.text !== n.text) n.before = n.was.text; }
@@ -436,11 +448,20 @@ function adopt(old, now){
   return { fresh, changed };
 }
 
-function accept(d){                                     // take over a version of the file that was not written here
+// The last version that both the file and this page had: its text, and which bubble is which in it. When the AI saved at the same moment,
+// what it did is seen from there. Seen from here, a new bubble of the AI could pass for one of ours that is not in the file yet.
+let common = null;
+const asCommon = () => ({ text, list: branch(map.root).filter(b => !b.draft).map(b => [b.id, b.text]) });
+function agreed(){                                      // that version as a map again
+  const m = common && parse(common.text), all = m ? branch(m.root) : [], was = m ? common.list : [];
+  if (!m || all.length !== was.length || all.some((b, i) => i && b.text !== was[i][1])) return map;          // not the title: without one the name of the file stands there
+  all.forEach((b, i) => { b.id = was[i][0]; }); return m;
+}
+function accept(d, since){                              // take over a version of the file that was not written here
   const t = lf(d.text || '');
   if (text !== null && t !== text) { undo.push(text); redo.length = 0; }
   version = d.v;
-  return load(t);
+  const news = load(t, since); common = asCommon(); return news;
 }
 const keptIn = {};                                       // what was set by hand in each layout, the width and the places: when you come back to that layout they are back too
 function keepPlaces(r){
@@ -455,28 +476,30 @@ function givePlaces(r, kept){                            // to the bubbles that 
   }
   return n;
 }
-function load(t){                                       // text to map
+function load(t, since){                                // text to map; since: the version that it comes after, when that is not the one on screen
   const old = map;
   text = t; map = parse(t); map.root.id = 1; if (old && old.root.layout !== map.root.layout) keepPlaces(old.root);
   if (!map.root.text) map.root.text = meta.name.replace(/(\.map)?\.md$/i, '');            // shown, and only written when it is edited
-  const news = old ? adopt(old, map) : null;
+  const news = old ? adopt(since || old, map) : null;
   if (!old) for (const b of branch(map.root)) if (!b.id) b.id = nextId++;
-  if (editing) {                                        // the bubble being written in stays, even if it is not in the file (any more)
-    const have = new Map(branch(map.root).map(b => [b.id, b])), now = have.get(editing.id);
-    const words = now && wordsOf(now.text);
-    if (now && !editing.fresh && !ed.hidden && words !== editing.before && cleaned(ed.innerText) === editing.before) {          // you did not type anything yet: what the AI writes is in the editor at once
-      const old = ed.textContent, r = document.createRange(), s = getSelection(), here = s.focusNode && ed.contains(s.focusNode); let at = 0; if (here) { r.selectNodeContents(ed); r.setEnd(s.focusNode, s.focusOffset); at = r.toString().length; }
-      const t = ed.textContent = words.replace(/<br\s*\/?>/gi, '\n'); editing.before = words;
-      if (here && ed.firstChild) s.collapse(ed.firstChild, t.endsWith(old.slice(at)) ? t.length - (old.length - at) : Math.min(at, t.length));
-    }
-    if (editing.fresh || !have.has(editing.id)) {
-      if (!editing.fresh) { const o = ids.get(editing.id); Object.assign(editing, { fresh: true, parent: o.parent ? o.parent.id : 1, index: o.parent ? o.parent.kids.indexOf(o) : 0, extra: {}, draft: bubble({ id: o.id, draft: true, text: withWords(o.text, '') }) }); }
-      let p = ids.get(editing.parent); while (p && !have.has(p.id)) p = p.parent;
-      p = p ? have.get(p.id) : map.root; editing.parent = p.id;
-      p.kids.splice(Math.min(editing.index, p.kids.length), 0, editing.draft); editing.draft.parent = p;
-    }
-  }
+  if (editing && !since) keepWriting(ids);
   return news;
+}
+function keepWriting(ids){                              // the bubble being written in stays, even if it is not in the file (any more). ids: the bubbles before this version
+  const have = new Map(branch(map.root).map(b => [b.id, b])), now = have.get(editing.id);
+  const words = now && wordsOf(now.text);
+  if (now && !editing.fresh && !ed.hidden && words !== editing.before && cleaned(ed.innerText) === editing.before) {          // you did not type anything yet: what the AI writes is in the editor at once
+    const old = ed.textContent, r = document.createRange(), s = getSelection(), here = s.focusNode && ed.contains(s.focusNode); let at = 0; if (here) { r.selectNodeContents(ed); r.setEnd(s.focusNode, s.focusOffset); at = r.toString().length; }
+    const t = ed.textContent = words.replace(/<br\s*\/?>/gi, '\n'); editing.before = words;
+    if (here && ed.firstChild) s.collapse(ed.firstChild, t.endsWith(old.slice(at)) ? t.length - (old.length - at) : Math.min(at, t.length));
+  }
+  if (editing.fresh || !have.has(editing.id)) {
+    if (!editing.fresh) { const o = ids.get(editing.id); Object.assign(editing, { fresh: true, parent: o.parent ? o.parent.id : 1, index: o.parent ? o.parent.kids.indexOf(o) : 0, extra: {}, draft: bubble({ id: o.id, draft: true, text: withWords(o.text, '') }) }); }
+    let p = ids.get(editing.parent); while (p && !have.has(p.id)) p = p.parent;
+    p = p ? have.get(p.id) : map.root; editing.parent = p.id;
+    p.kids.splice(Math.min(editing.index, p.kids.length), 0, editing.draft); editing.draft.parent = p;
+  }
+  openUp(editing.fresh ? editing.draft : now);
 }
 function onDisk(d){
   meta = { name: d.name, path: d.path };
@@ -484,17 +507,18 @@ function onDisk(d){
   $('gone').hidden = !d.missing;
   if (d.missing) { version = 'missing'; return; }
   const t = lf(d.text);
-  if (t === text) { version = d.v; return; }
+  if (t === text) { version = d.v; common = asCommon(); pending.length = 0; return; }           // all of ours is in it
   const start = text === null, news = pending.length ? redoOn(d) : accept(d);
   if (given && sel === given && !editing) sel = 0; given = 0;
   refresh({ start, news, from: 'ai' });
   if (!start) { $('dot').classList.add('hit'); setTimeout(() => $('dot').classList.remove('hit'), 250); }
 }
 function redoOn(d){                                     // the file changed under our own unsaved changes: take the file, then do ours again
-  const mine = pending.splice(0), news = accept(d);
+  const mine = pending.splice(0), before = ids, news = accept(d, agreed());
   index();
   let lost = 0;
   for (const fn of mine) if (!change(fn, { quiet: true })) lost++;
+  if (editing) { keepWriting(before); index(); }
   if (lost) toast('The map changed at the same moment; one of your changes was not saved');
   return news;
 }
@@ -504,10 +528,10 @@ async function save(){
   setSave('saving…');
   if (saving !== null) return;                          // the running save picks this up when it is done
   while (pending.length) {
-    const n = pending.length; saving = text;
+    const n = pending.length, sent = asCommon(); saving = text;
     let r = null, d;
     try { r = await fetch('__save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, base: version }) }); d = await r.json(); } catch { r = null; }
-    if (r && r.status === 200) { version = d.v; pending.splice(0, n); }
+    if (r && (r.status === 200 || (r.status === 409 && !d.missing && lf(d.text || '') === sent.text))) { version = d.v; common = sent; pending.splice(0, n); }          // the second: it was saved, but the answer got lost
     else if (r && r.status === 409 && d.missing) version = 'missing';                     // moved or deleted: write it again, whole
     else if (r && r.status === 409) { const news = redoOn({ ...d, name: meta.name, path: meta.path }); refresh({ news, from: 'ai' }); }
     else { saving = null; setSave('save failed — retrying'); setTimeout(save, 2000); return; }
@@ -658,7 +682,7 @@ function measure(b){
   const v = b.v, d = rank(b), fs = FS[d] * b.size, width = widthFor(b), room = roomFor(b, fs), tag = inside && b.folded && b.under ? 20 + 7 * String(b.under).length : 0, more = width ? 0 : tag, pic = framed(b, fs, width);
   const key = [d, b.size, width, room, tag, cards, b.check, b.text, ...b.notes].join('\n') + (pic ? pic.list.map(x => [x.p.state, x.w, x.h]).join() : '');
   if (v.key === key) return;
-  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4; v.tag = tag; v.pics = pic && pic.list; v.top = pic ? pic.h : v.py;       // top: where the words begin
+  v.key = key; v.fs = fs; v.px = fs * .86; v.py = fs * .44; v.lead = b.check === null ? 0 : fs * 1.4; v.tag = tag; v.pics = pic && pic.list; v.edge = pic ? pic.edge : 0; v.top = pic ? pic.h : v.py;       // top: where the words begin
   if (pic) {                                            // the words are under the pictures, as wide as these
     const words = wordsOf(b.text), none = !words && b.check === null;
     v.set = none ? { rows: [], w: 0, h: 0, fs } : flow(words, WT[d], fs, Math.max(fs * 2, (width || Math.max(pic.w, room + 2 * v.px)) - 2 * v.px - v.lead - tag + more), !width && pic.w < room + 2 * v.px);
@@ -709,6 +733,19 @@ function marked(b){                                     // where the marks in a 
     const wide = t => { probe.font = bit.font; return probe.measureText(t).width; }, x = bit.x + wide(bit.t.slice(0, p)); out.push({ i, x, w: wide(bit.t.slice(p, q)), found: !!found });
   }
   return out;
+}
+// A look is only paint: whatever it is, a bubble keeps its size and its place.
+const bare = b => b.form === 'line' || b.form === 'none';                  // no box round the words
+const corner = b => b.form === 'square' ? b.v.fs * .2 : bare(b) ? b.v.fs * .4 : Math.min(b.v.ph / 2, b.v.fs * 1.15);
+const lean = b => long(b) || b.form === 'head' ? 0 : !bare(b) ? (b.depth < 2 ? .5 : 0) : cards || b.hung ? 0 : way === 'down' || !b.depth ? .5 : b.dir < 0 ? 1 : 0;      // where the words are when there is room: 0 left, .5 in the middle, 1 right
+const pictureX = (b, w) => bare(b) ? b.v.edge + (b.v.pw - 2 * b.v.edge - w) * lean(b) : (b.v.pw - w) / 2;          // in a box in the middle, without one in line with the words
+function trim(b){                                       // where its lines come out: mid and low (how far down, at the sides and below); without a box they come up to the words, il and ir from the edges
+  const v = b.v, writing = editing && editing.id === b.id, near = v.fs * .3; v.mid = b.form === 'line' && !writing ? v.ph - v.fs * .2 : v.ph / 2; v.low = b.form === 'line' && v.h === v.ph ? v.mid : v.h; v.il = v.ir = 0;
+  v.open = bare(b); if (b.form !== 'none' || writing) return;
+  let l = v.pw, r = 0; const take = (x, w) => { l = Math.min(l, x); r = Math.max(r, x + w); };
+  if (v.set.rows.length || v.lead) take(v.px + (v.pw - 2 * v.px - v.lead - v.tag - v.set.w) * lean(b), v.lead + v.set.w);
+  for (const p of v.pics || []) take(pictureX(b, p.w), p.w);
+  v.il = Math.max(0, l - near); v.ir = Math.max(0, v.pw - r - near);
 }
 function hang(b){                                       // the comments hang under the bubble
   const v = b.v, room = cards && b.parent ? v.pw - 40 : 230; let y = v.ph; v.w = v.pw;
@@ -795,7 +832,7 @@ function settled(p, state, v, again){                   // a picture came, chang
 function drawPictures(b, k, solid){
   const v = b.v, r = v.fs * .4;
   for (const { p, y, w, h } of v.pics) {
-    const x = v.x + (v.pw - w) / 2, t = v.y + y; ctx.save(); ctx.globalAlpha *= solid; ctx.beginPath(); ctx.roundRect(x, t, w, h, Math.min(r, w / 2, h / 2));
+    const x = v.x + pictureX(b, w), t = v.y + y; ctx.save(); ctx.globalAlpha *= solid; ctx.beginPath(); ctx.roundRect(x, t, w, h, Math.min(r, w / 2, h / 2));
     if (p.img && !(snapping && p.shut)) { if (p.clear) { ctx.fillStyle = '#fff'; ctx.fill(); } ctx.clip(); const s = sizeFor(p, w * k * dpr); ctx.imageSmoothingQuality = s === p.full || s.width < w * k * dpr ? 'high' : 'low'; ctx.drawImage(s, x, t, w, h); ctx.restore(); continue; }
     ctx.fillStyle = look.bg; ctx.globalAlpha *= .55; ctx.fill(); ctx.globalAlpha = solid;
     if (p.state && h * k > 24) {                        // why it is not there
@@ -1028,7 +1065,7 @@ function refresh({ start = false, news = null, from = 'me', still = false } = {}
   if (!map) return;
   index();
   for (const b of all) if (editing && b.id === editing.id) { measureEditor(b); } else measure(b);
-  arrange();
+  arrange(); for (const b of shown) trim(b);
   const now = performance.now(), seen = new Set(shown.map(b => b.id));
   for (const b of shown) if (!b.v.on) {                 // a new bubble grows out of the one it hangs under
     const p = b.parent && b.parent.v, v = b.v; v.on = true;
@@ -1112,6 +1149,7 @@ function pointAt(list){                                 // let them light up for
 }
 const READ = 11, tooTall = b => long(b) && fitK(bounds([b])) < READ / b.v.fs;           // it only fits in the window with letters that are too small to read
 function reveal(list){                                  // move the view just enough to see these
+  list = list.filter(b => b.v.on); if (!list.length) return;
   if (list.length === 1 && tooTall(list[0]) && cam.k > fitK(bounds(list))) return editing && editing.id === list[0].id ? followCaret() : showPart(list[0]);
   const b = bounds(list), k = Math.min(cam.k, Math.max(.3, fitK(b))), g = goal || cam;
   const l = b.l * g.k + g.x, r = b.r * g.k + g.x, t = b.t * g.k + g.y, u = b.b * g.k + g.y;
@@ -1171,6 +1209,7 @@ function tick(t, final){
     if (goal) { cam.x = camFrom.x + (goal.x - camFrom.x) * e; cam.y = camFrom.y + (goal.y - camFrom.y) * e; cam.k = camFrom.k + (goal.k - camFrom.k) * e; if (p === 1) { Object.assign(cam, goal); goal = null; } }
     if (p === 1) moving = false;
   }
+  if (!Number.isFinite(cam.x + cam.y + cam.k)) { console.error('the view got lost'); goal = null; fitAll(true); }          // should never happen; but then you would see nothing at all
   if (stale || shifting || t < busy || ghosts.length || linking || (grab && grab.set)) { scene(screen2d, cam, W, H, t); picture.cam = null; stale = false; }
   else paintView(t);
   overlay();
@@ -1201,19 +1240,22 @@ function dress(){                                       // the colours of the cu
   look = { dark, bg: get('--bg'), fg: get('--fg'), muted: get('--muted'), faint: get('--faint'), accent: get('--accent'), amber: get('--chg'), tone: {} };
   for (const [name, h] of Object.entries(HUE)) {
     const c = (s, l) => `hsl(${h} ${name === 'grey' ? 0 : s}% ${l}%)`;
-    look.tone[name] = dark ? { main: c(38, 27), fill: c(30, 19), edge: c(42, 48), line: c(36, 43), strong: c(56, 44) } : { main: c(82, 89), fill: c(78, 95.5), edge: c(50, 65), line: c(46, 69), strong: c(60, 41) };
+    look.tone[name] = dark ? { main: c(38, 27), fill: c(30, 19), edge: c(42, 48), line: c(36, 43), strong: c(56, 44), ink: c(62, 73), mark: c(52, 29) } : { main: c(82, 89), fill: c(78, 95.5), edge: c(50, 65), line: c(46, 69), strong: c(60, 41), ink: c(66, 33), mark: c(88, 82) };
   }
+  look.mark = dark ? '#264677' : '#cddcfb';
 }
-function skin(b){                                       // fill, edge and letters of one bubble
+function skin(b){                                       // fill, edge and letters of one bubble; mark: a stroke of a marker behind the words, for a star without a box
   const c = look.tone[b.tone];
-  if (!b.parent && cards) return { fill: '', edge: look.muted, ink: c ? c.strong : b.star ? look.accent : look.fg };       // the title of columns and rows: a heading, not a bubble
+  if (bare(b)) return { fill: look.bg, edge: c ? c.line : look.muted, ink: b.form === 'none' && c && !b.star && (b.depth < 2 || b.color) ? c.ink : look.fg, mark: b.star ? c ? c.mark : look.mark : '' };
+  if (b.form === 'outline' && !b.star) return { fill: look.bg, edge: c ? c.edge : look.fg, ink: look.fg };
+  if (b.form === 'head') return { fill: '', edge: look.muted, ink: c ? c.strong : b.star ? look.accent : look.fg };       // the title of columns and rows: a heading, not a bubble
   if (!c) return b.star ? { fill: look.accent, edge: look.accent, ink: '#fff' } : { fill: look.fg, edge: look.fg, ink: look.bg };
   return b.star || b.depth === 0 ? { fill: c.strong, edge: c.strong, ink: '#fff' } : { fill: b.depth === 1 ? c.main : c.fill, edge: c.edge, ink: look.fg };
 }
 let font = '';
-function drawText(f, x, y, room, ink, centred){
+function drawText(f, x, y, room, ink, lean){
   for (let i = 0; i < f.rows.length; i++) {
-    const row = f.rows[i], x0 = x + (centred ? (room - row.w) / 2 : 0), base = y + (i * LINE + 1) * f.fs;
+    const row = f.rows[i], x0 = x + (room - row.w) * lean, base = y + (i * LINE + 1) * f.fs;
     for (const b of row.bits) {
       if (font !== b.font) ctx.font = font = b.font;
       ctx.fillStyle = ink; ctx.fillText(b.t, x0 + b.x, base);
@@ -1222,66 +1264,79 @@ function drawText(f, x, y, room, ink, centred){
   }
 }
 const noteX = (b, n) => b.dir < 0 ? b.v.x + b.v.pw - 6 - n.w : b.v.x + 6;
-const edgeX = b => inside ? b.v.x + b.v.pw - 6 - b.v.tag / 2 : b.dir < 0 ? b.v.x - 13 : b.v.x + b.v.pw + 13;            // where the "+12" of a folded branch sits
+const edgeX = b => inside ? b.v.x + b.v.pw - 6 - b.v.tag / 2 : b.dir < 0 ? b.v.x + b.v.il - 13 : b.v.x + b.v.pw - b.v.ir + 13, edgeY = b => b.v.y + (inside ? b.v.ph / 2 : b.v.mid);            // where the "+12" of a folded branch sits
 function glow(b, k, t){                                  // the light behind a bubble that is new (green), changed (amber) or pointed at (blue); under all bubbles, so it covers nothing
   const v = b.v, here = v.flash.point, age = (t - v.flash.t) / (here ? POINT : FLASH); if (age >= 1) { v.flash = null; return; }
   const o = Math.max(6, 3.5 / k) * (here ? 1.4 + (GLIDE ? .7 * Math.sin((t - v.flash.t) / 170) : 0) : 1);
   ctx.globalAlpha = here ? Math.min(.9, 5 * (1 - age)) : .75 * (1 - Math.max(0, age)); ctx.fillStyle = here ? look.accent : v.flash.fresh ? '#2da44e' : look.amber;
-  ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, Math.min(v.ph / 2, v.fs * 1.15) + o); ctx.fill(); ctx.globalAlpha = 1;
+  ctx.beginPath(); ctx.roundRect(v.x + v.il - o, v.y - o, v.pw - v.il - v.ir + 2 * o, v.ph + 2 * o, corner(b) + o); ctx.fill(); ctx.globalAlpha = 1;
 }
 function drawBubble(b, k, t, solid = 1){
-  const v = b.v, c = skin(b), letters = v.fs * k, r = Math.min(v.ph / 2, v.fs * 1.15);
-  if (v.ph * k < 4) { ctx.fillStyle = c.edge; ctx.fillRect(v.x, v.y, v.pw, v.ph); return; }                     // far away: a coloured bar
+  const v = b.v, c = skin(b), letters = v.fs * k, r = corner(b), open = bare(b);
+  if (v.ph * k < 4) { ctx.fillStyle = c.edge; if (open) ctx.fillRect(v.x + v.il, v.y + v.ph * .3, v.pw - v.il - v.ir, v.ph * .4); else ctx.fillRect(v.x, v.y, v.pw, v.ph); return; }                     // far away: a coloured bar
   const writing = editing && b.id === editing.id;
   if (!writing || v.pics) {
     const e = hover === b ? 1.3 : .7;
     if (solid < 1) {                                     // a dragged bubble lets you see what is under it
       ctx.beginPath(); ctx.roundRect(v.x, v.y, v.pw, v.ph, r); ctx.fillStyle = c.fill; ctx.globalAlpha = solid; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = c.edge; ctx.lineWidth = 2 * e; ctx.stroke();
+    } else if (open) {                                   // the background behind the words, so that no arrow runs through them
+      ctx.fillStyle = hover === b ? look.faint : c.fill; ctx.beginPath(); ctx.roundRect(v.x + v.il, v.y + 1, v.pw - v.il - v.ir, (b.form === 'line' ? v.mid : v.ph) - 2, r); ctx.fill();
+      if (b.form === 'line') { const w = Math.max(b.depth < 2 ? 2.8 : 1.8, .95 / k / dpr); ctx.fillStyle = c.edge; ctx.fillRect(v.x, v.y + v.mid - w / 2, v.pw, w); }          // as thick as the lines that come to it
     } else if (c.fill) {                                 // the border is a second filled shape: outlines are six times slower to draw
       ctx.fillStyle = c.edge; ctx.beginPath(); ctx.roundRect(v.x - e, v.y - e, v.pw + 2 * e, v.ph + 2 * e, r + e); ctx.fill();
       if (c.fill !== c.edge) { ctx.fillStyle = c.fill; ctx.beginPath(); ctx.roundRect(v.x + e, v.y + e, v.pw - 2 * e, v.ph - 2 * e, r - e); ctx.fill(); }
     }
     if (v.pics) drawPictures(b, k, solid);
+    const x0 = v.x + v.px + v.lead, room = v.pw - 2 * v.px - v.lead - v.tag;
+    if (open && !writing) {                              // without a box: a stroke of a marker for a star, and bars for words that are too small to read
+      const small = letters < 3.2; if (small) ctx.globalAlpha = .45;
+      if (small || c.mark) { ctx.fillStyle = small ? c.ink : c.mark; v.set.rows.forEach((row, i) => { const x = x0 + (room - row.w) * lean(b), y = v.y + v.top + i * LINE * v.fs; if (small) ctx.fillRect(x, y + v.fs * .42, row.w, v.fs * .56); else { ctx.beginPath(); ctx.roundRect(x - v.fs * .26, y + v.fs * .04, row.w + v.fs * .52, v.fs * 1.28, v.fs * .2); ctx.fill(); } }); }
+      ctx.globalAlpha = 1;
+    }
     if (letters >= 3.2 && !writing) {
       if (b.check !== null) {
         const s = v.fs * .92, x = v.x + v.px, y = v.y + v.top + (v.fs * LINE - s) / 2;
         ctx.strokeStyle = ctx.fillStyle = c.ink; ctx.lineWidth = v.fs * .09; ctx.beginPath(); ctx.roundRect(x, y, s, s, s * .22); ctx.stroke();
         if (b.check) { ctx.beginPath(); ctx.moveTo(x + s * .22, y + s * .52); ctx.lineTo(x + s * .43, y + s * .73); ctx.lineTo(x + s * .8, y + s * .27); ctx.stroke(); }
       }
-      if (v.marks || sought) for (const m of marked(b)) { ctx.globalAlpha = look.dark ? .42 : .34; ctx.fillStyle = m.found ? look.amber : '#2da44e'; ctx.fillRect(v.x + v.px + v.lead + m.x - 1.5, v.y + v.top + (m.i * LINE + .06) * v.fs, m.w + 3, v.fs * 1.24); ctx.globalAlpha = 1; }
+      if (v.marks || sought) for (const m of marked(b)) { ctx.globalAlpha = look.dark ? .42 : .34; ctx.fillStyle = m.found ? look.amber : '#2da44e'; ctx.fillRect(x0 + m.x - 1.5, v.y + v.top + (m.i * LINE + .06) * v.fs, m.w + 3, v.fs * 1.24); ctx.globalAlpha = 1; }
       if (b.check) ctx.globalAlpha = .55;
-      drawText(v.set, v.x + v.px + v.lead, v.y + v.top, v.pw - 2 * v.px - v.lead - v.tag, c.ink, b.depth < 2 && !!c.fill && !long(b)); ctx.globalAlpha = 1;
+      drawText(v.set, x0, v.y + v.top, room, c.ink, lean(b)); ctx.globalAlpha = 1;
     }
   }
   for (const n of v.notes) {
     const x = noteX(b, n), y = v.y + n.y;
     ctx.globalAlpha = look.dark ? .26 : .3; ctx.fillStyle = look.amber; ctx.beginPath(); ctx.roundRect(x, y, n.w, n.h, 6); ctx.fill(); ctx.globalAlpha = 1;
     ctx.fillRect(x, y + 3, 3, n.h - 6);
-    if (12 * k >= 3.2) { if (font !== '600 12px system-ui') ctx.font = font = '600 12px system-ui'; ctx.fillStyle = look.fg; ctx.fillText('✎', x + 9, y + 4 + 12.5); drawText(n.f, x + 23, y + 4, 0, look.fg, false); }
+    if (12 * k >= 3.2) { if (font !== '600 12px system-ui') ctx.font = font = '600 12px system-ui'; ctx.fillStyle = look.fg; ctx.fillText('✎', x + 9, y + 4 + 12.5); drawText(n.f, x + 23, y + 4, 0, look.fg, 0); }
   }
   if (b.folded && b.under) {
-    const x = edgeX(b), y = v.y + v.ph / 2, s = '+' + b.under; ctx.font = font = '600 11px system-ui';
+    const x = edgeX(b), y = edgeY(b), s = '+' + b.under; ctx.font = font = '600 11px system-ui';
     const w = Math.max(20, ctx.measureText(s).width + 11), l = inside ? x - w / 2 : b.dir < 0 ? x + 10 - w : x - 10; ctx.beginPath(); ctx.roundRect(l, y - 10, w, 20, 10); ctx.fillStyle = look.tone[b.tone || 'grey'].strong; ctx.fill();
     ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(s, l + w / 2, y + 4); ctx.textAlign = 'left';
   }
 }
 function wire(path, a, c, far, b){                       // the line from a bubble to one under it
+  const ay = a.y + a.mid, cy = c.y + c.mid;
   if (b && b.rail && !b.at && !(grab && grab.set && grab.set.has(b))) {                    // through the gap between the nearer columns, then to its place
-    const d = b.dir, x1 = b.depth === 1 ? a.x + (d > 0 ? a.pw : 0) : d > 0 ? a.x + a.w : a.x + a.pw - a.w, x2 = d > 0 ? c.x : c.x + c.pw, rx = x1 + d * b.rail.x, y1 = a.y + a.ph / 2 + b.rail.y, y2 = c.y + c.ph / 2, m = (rx + x2) / 2;
-    if ((x2 - rx) * d > 6) { path.moveTo(b.depth === 1 ? x1 : d > 0 ? a.x + a.pw : a.x, y1); path.lineTo(rx, y1); if (far) path.lineTo(x2, y2); else path.bezierCurveTo(m, y1, m, y2, x2, y2); return; }
+    const d = b.dir, x1 = b.depth === 1 ? a.x + (d > 0 ? a.pw : 0) : d > 0 ? a.x + a.w : a.x + a.pw - a.w, x2 = d > 0 ? c.x + c.il : c.x + c.pw - c.ir, rx = x1 + d * b.rail.x, y1 = a.y + a.ph / 2 + b.rail.y, m = (rx + x2) / 2, from = d > 0 ? a.x + a.pw - a.ir : a.x + a.il;
+    if ((x2 - rx) * d > 6) {
+      if (a.mid === a.ph / 2) path.moveTo(from, y1); else { path.moveTo(from, ay); path.bezierCurveTo(from + d * 12, ay, from + d * 12, y1, from + d * 24, y1); }
+      path.lineTo(rx, y1); if (far) path.lineTo(x2, cy); else path.bezierCurveTo(m, y1, m, cy, x2, cy); return;
+    }
   }
   if (b && way && !cards && !b.at && !b.hung) {          // an org chart: straight lines with round corners, over the middle between two levels
-    if (way === 'down') { const m = c.y - STEP.down / 2; return elbow(path, a.x + a.pw / 2, a.y + a.h, c.x + c.pw / 2, c.y, m, true, far); }
-    return elbow(path, a.x + a.pw, a.y + a.ph / 2, c.x, c.y + c.ph / 2, c.x - STEP.right / 2, false, far);
+    if (way === 'down') { const m = c.y - STEP.down / 2; return elbow(path, a.x + a.pw / 2, a.y + a.low, c.x + c.pw / 2, c.y, m, true, far); }
+    return elbow(path, a.x + a.pw - a.ir, ay, c.x + c.il, cy, c.x - STEP.right / 2, false, far);
   }
   if (b && way && !b.at) {                               // columns, rows and lists: down along the left side of the one it is under, then to the bubble
-    const x = a.x + INDENT / 2, y = c.y + c.ph / 2, r = Math.min(7, INDENT / 2); path.moveTo(x, a.y + a.h - 2);
-    if (far) path.lineTo(x, y); else { path.lineTo(x, y - r); path.quadraticCurveTo(x, y, x + r, y); } path.lineTo(c.x, y); return;
+    const x = a.x + INDENT / 2, r = Math.min(7, INDENT / 2); path.moveTo(x, a.y + a.low - 2);
+    if (far) path.lineTo(x, cy); else { path.lineTo(x, cy - r); path.quadraticCurveTo(x, cy, x + r, cy); } path.lineTo(c.x + c.il, cy); return;
   }
-  const ay = a.y + a.ph / 2, cy = c.y + c.ph / 2, right = c.x + c.pw / 2 >= a.x + a.pw / 2, x1 = right ? a.x + a.pw : a.x, x2 = right ? c.x : c.x + c.pw, under = way === 'down' && Math.abs(cy - ay) > (a.ph + c.ph) / 2 + 12;
+  const right = c.x + c.pw / 2 >= a.x + a.pw / 2, x1 = right ? a.x + a.pw - a.ir : a.x + a.il, x2 = right ? c.x + c.il : c.x + c.pw - c.ir, under = way === 'down' && Math.abs(c.y + c.ph / 2 - a.y - a.ph / 2) > (a.ph + c.ph) / 2 + 12;
   if (far) { path.moveTo(x1, ay); path.lineTo(x2, cy); }
   else if (!under && (x2 - x1) * (right ? 1 : -1) > 8) { const m = (x1 + x2) / 2; path.moveTo(x1, ay); path.bezierCurveTo(m, ay, m, cy, x2, cy); }
-  else { const up = cy < ay, ax = a.x + a.pw / 2, cx = c.x + c.pw / 2, y1 = up ? a.y : a.y + a.ph, y2 = up ? c.y + c.ph : c.y, m = (y1 + y2) / 2; path.moveTo(ax, y1); path.bezierCurveTo(ax, m, cx, m, cx, y2); }
+  else { const up = cy < ay, ax = a.x + a.pw / 2, cx = c.x + c.pw / 2, y1 = up ? a.y : a.y + Math.min(a.ph, a.low), y2 = up ? c.y + c.ph : c.y, m = (y1 + y2) / 2; path.moveTo(ax, y1); path.bezierCurveTo(ax, m, cx, m, cx, y2); }
 }
 function elbow(path, x1, y1, x2, y2, m, down, far){      // from (x1, y1) to (x2, y2), going sideways at height m (down), or up and down at m
   path.moveTo(x1, y1); const side = down ? x2 - x1 : y2 - y1, before = down ? m - y1 : m - x1;
@@ -1316,7 +1371,7 @@ function drawArrow(a, b, hot, k){
   } else if (clear === '' && level && gap > 0 && way !== 'right') {          // in the same row, further apart: low over the ones in between
     path.moveTo(x1 = ax, y1 = a.y - 2); mx = x2 = bx; y2 = b.y - 5; my = y2 - 18; path.bezierCurveTo(ax, y1 - 18, bx, my, x2, y2); midX = (ax + bx) / 2; midY = y1 - 14;
   } else if (cols && gap > 0) {                           // from column to column: straight through the gap
-    path.moveTo(x1 = ahead ? a.x + a.pw + 3 : a.x - 3, y1 = level ? a.y + Math.min(a.ph, b.ph, 38) / 2 : ay); x2 = ahead ? b.x - 5 : b.x + b.pw + 5; my = y2 = level ? y1 : by; midX = mx = (x1 + x2) / 2; midY = (y1 + y2) / 2;
+    path.moveTo(x1 = ahead ? a.x + a.pw - a.ir + 3 : a.x + a.il - 3, y1 = level ? a.y + Math.min(a.ph, b.ph, 38) / 2 : ay); x2 = ahead ? b.x + b.il - 5 : b.x + b.pw - b.ir + 5; my = y2 = level ? y1 : by; midX = mx = (x1 + x2) / 2; midY = (y1 + y2) / 2;
     path.bezierCurveTo(mx, y1, mx, y2, x2, y2);
   } else if (path.moveTo(x1, y1), b.pw && Math.min(a.x + a.pw, b.x + b.pw) - Math.max(a.x, b.x) > Math.min(a.pw, b.pw) * .4) {        // one above the other: go around the outside, not behind the bubbles in between
     const out = clear !== null || ax + bx >= 0 ? 1 : -1; path.moveTo(x1 = out > 0 ? a.x + a.pw + 2 : a.x - 2, y1 = ay); x2 = out > 0 ? b.x + b.pw + 5 : b.x - 5; y2 = by;
@@ -1360,7 +1415,7 @@ function scene(target, cam, W, H, t){                   // draws everything that
     const a = front(b), c = front(to); if (a === c || !a.v.on || !c.v.on) continue;
     arrows.push({ from: b, to, ...drawArrow(a.v, c.v, picked && picked.from === b.id && picked.to === to.id, k) });
   }
-  for (const g of ghosts) { const a = 1 - (t - g.t) / 160; if (a <= 0) continue; ctx.globalAlpha = a * .5; ctx.fillStyle = look.muted; ctx.beginPath(); ctx.roundRect(g.v.x, g.v.y, g.v.pw, g.v.ph, 12); ctx.fill(); ctx.globalAlpha = 1; }
+  for (const g of ghosts) { const a = 1 - (t - g.t) / 160; if (a <= 0) continue; ctx.globalAlpha = a * (g.v.open ? .14 : .5); ctx.fillStyle = look.muted; ctx.beginPath(); ctx.roundRect(g.v.x, g.v.y, g.v.pw, g.v.ph, 12); ctx.fill(); ctx.globalAlpha = 1; }
   while (ghosts.length && t - ghosts[0].t >= 160) ghosts.shift();
   const held = grab && grab.moved && grab.set, top = [], outside = v => v.x - v.w > r || v.x + v.w + 40 < l || v.y > d || v.y + v.h < u;
   for (const b of list) if (b.v.flash && !outside(b.v)) glow(b, k, t);
@@ -1378,7 +1433,7 @@ function scene(target, cam, W, H, t){                   // draws everything that
   const drop = grab && grab.drop, carried = held && way;
   const mark = () => {                                  // where it will land
     ctx.strokeStyle = look.accent; ctx.lineWidth = 3 / Math.min(1, k);
-    if (drop.kind === 'under') { const v = drop.to.v; ctx.beginPath(); ctx.roundRect(v.x - 4, v.y - 4, v.pw + 8, v.ph + 8, Math.min(v.ph / 2, v.fs * 1.15) + 4); ctx.stroke(); }
+    if (drop.kind === 'under') { const v = drop.to.v; ctx.beginPath(); ctx.roundRect(v.x - 4, v.y - 4, v.pw + 8, v.ph + 8, corner(drop.to) + 4); ctx.stroke(); }
     if (drop.kind === 'order') { ctx.beginPath(); ctx.moveTo(drop.x, drop.y); if (drop.tall) ctx.lineTo(drop.x, drop.y + drop.tall); else ctx.lineTo(drop.x + drop.dir * (drop.wide || 90), drop.y); ctx.stroke(); }
     if (drop.kind === 'order' && carried) { ctx.fillStyle = look.accent; ctx.beginPath(); ctx.arc(drop.x, drop.y, 5 / Math.min(1, k), 0, 7); ctx.fill(); }
   };
@@ -1386,8 +1441,8 @@ function scene(target, cam, W, H, t){                   // draws everything that
   for (const b of top) { if (b === grab.b) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 16 * dpr; ctx.shadowOffsetY = 4 * dpr; } drawBubble(b, k, t, carried ? .6 : .78); ctx.shadowColor = 'transparent'; }
   if (drop && carried) mark();                          // over what is held: in columns that is as wide as the place it goes to
   const s = ids.get(sel);
-  if (s && s.v.on && !carried && !(editing && editing.id === sel)) { const v = s.v, o = 3.5; ctx.strokeStyle = look.accent; ctx.lineWidth = Math.max(2.2, 2 / k); ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, Math.min(v.ph / 2, v.fs * 1.15) + o); ctx.stroke(); }
-  if (hits.length) { ctx.strokeStyle = look.amber; ctx.lineWidth = Math.max(3, 2 / k); for (const b of hits) if (b.v.on) { const v = b.v; ctx.beginPath(); ctx.roundRect(v.x - 2, v.y - 2, v.pw + 4, v.ph + 4, Math.min(v.ph / 2, v.fs * 1.15) + 2); ctx.stroke(); } }
+  if (s && s.v.on && !carried && !(editing && editing.id === sel)) { const v = s.v, o = 3.5; ctx.strokeStyle = look.accent; ctx.lineWidth = Math.max(2.2, 2 / k); ctx.beginPath(); ctx.roundRect(v.x - o, v.y - o, v.pw + 2 * o, v.ph + 2 * o, corner(s) + o); ctx.stroke(); }
+  if (hits.length) { ctx.strokeStyle = look.amber; ctx.lineWidth = Math.max(3, 2 / k); for (const b of hits) if (b.v.on) { const v = b.v; ctx.beginPath(); ctx.roundRect(v.x - 2, v.y - 2, v.pw + 4, v.ph + 4, corner(b) + 2); ctx.stroke(); } }
   if (linking && linking.x !== undefined) { const a = ids.get(linking.from); if (a) drawArrow(a.v, { x: linking.x, y: linking.y, pw: 0, ph: 0 }, true, k); }
   ctx = screen2d;
 }
@@ -1425,7 +1480,7 @@ function zoomAt(x, y, k){                               // zoom with this point 
   cam.x = x - (x - cam.x) * k / cam.k; cam.y = y - (y - cam.y) * k / cam.k; cam.k = k; draw(true);
 }
 stage.addEventListener('wheel', e => {
-  closeRing(); closeLayouts();
+  closeRing(); closeStrip();
   if (e.target.closest('#note, #find')) return;
   e.preventDefault();
   const r = canvas.getBoundingClientRect(), px = e.deltaMode === 1 ? 33 : 1, dx = e.deltaX * px, dy = e.deltaY * px;
@@ -1450,7 +1505,7 @@ function pick(x, y){                                    // what is at this point
   for (let i = shown.length - 1; i >= 0; i--) {
     const b = shown[i], v = b.v;
     if (x < v.x - v.w - 40 || x > v.x + v.w + 40 || y < v.y - 6 || y > v.y + v.h + 4) continue;
-    if (b.folded && b.under && Math.abs(y - v.y - v.ph / 2) < 13 && Math.abs(x - edgeX(b)) < (inside ? v.tag / 2 : 24) && (inside || x <= v.x - 3 || x >= v.x + v.pw + 3)) return { b, part: 'fold' };
+    if (b.folded && b.under && Math.abs(y - edgeY(b)) < 13 && Math.abs(x - edgeX(b)) < (inside ? v.tag / 2 : 24) && (inside || x <= v.x + v.il - 3 || x >= v.x + v.pw - v.ir + 3)) return { b, part: 'fold' };
     if (x > v.x - 3 && x < v.x + v.pw + 3 && y > v.y - 3 && y < v.y + v.ph + 3) return { b, part: b.check !== null && x < v.x + v.px + v.fs * 1.1 && (!v.pics || y > v.y + v.top) ? 'check' : 'bubble' };
     for (let j = 0; j < v.notes.length; j++) { const n = v.notes[j], nx = noteX(b, n); if (x > nx && x < nx + n.w && y > v.y + n.y && y < v.y + n.y + n.h) return { b, part: 'note', i: j }; }
   }
@@ -1479,7 +1534,7 @@ canvas.addEventListener('pointermove', e => {
     if (fingers.size < 2) return;
     const [a, b] = [...fingers.values()], r = canvas.getBoundingClientRect(), x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top;
     if (grab.px !== undefined) { cam.x += x - grab.px; cam.y += y - grab.py; }
-    grab.px = x; grab.py = y; zoomAt(x, y, grab.k * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / grab.pinch); return;
+    grab.px = x; grab.py = y; zoomAt(x, y, grab.k * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / (grab.pinch || 1)); return;
   }
   const p = toMap(e);
   if (linking) { const h = pick(p.x, p.y); linking.x = p.x; linking.y = p.y; hover = h && h.b || null; draw(); return; }
@@ -1756,8 +1811,8 @@ for (const [el, what] of [[$('gsize'), 'size'], [$('gwide'), 'width']]) {
 let editing = null;                                     // { id, before }, and for a bubble that is not in the file yet: fresh, draft, parent, index
 function fitEditor(b){                                   // the editor looks like the bubble will, also while the text grows
   const d = rank(b), c = skin(b), fs = FS[d] * b.size, width = widthFor(b), pic = framed(b, fs, width), room = roomFor(b, fs) + fs * 1.72;         // under a picture only the words are written in the editor: the bubble itself is drawn
-  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * (pic ? .4 : 1.15) + 'px', background: pic ? 'transparent' : c.fill || look.bg, borderColor: pic ? 'transparent' : c.fill ? c.edge : look.faint, color: c.ink, caretColor: c.ink,
-    width: width ? width + 'px' : 'max-content', maxWidth: width ? 'none' : (pic ? Math.max(room, pic.w) : room) + 'px', minWidth: pic && !width ? pic.w + 'px' : '', textAlign: b.depth < 2 && c.fill && !long(b) ? 'center' : 'left' });
+  Object.assign(ed.style, { font: `${WT[d]} ${fs}px/${LINE} ${family}`, padding: `${fs * .44 - 1.4}px ${fs * .86 - 1.4}px`, borderRadius: fs * (pic || bare(b) ? .4 : b.form === 'square' ? .2 : 1.15) + 'px', background: pic ? 'transparent' : c.fill || look.bg, borderColor: pic ? 'transparent' : c.fill && !bare(b) ? c.edge : look.faint, color: c.ink, caretColor: c.ink,
+    width: width ? width + 'px' : 'max-content', maxWidth: width ? 'none' : (pic ? Math.max(room, pic.w) : room) + 'px', minWidth: pic && !width ? pic.w + 'px' : '', textAlign: ['left', 'center', 'right'][lean(b) * 2] });
   return pic;
 }
 function openEditor(b, value, pickAll, at){
@@ -1769,25 +1824,28 @@ function openEditor(b, value, pickAll, at){
   if (fs * cam.k >= 8) reveal([b]); else { auto = false; if (tooTall(b)) followCaret(14 / fs); else lookAt(midX(b), midY(b), Math.min(14 / fs, Math.max(READ / fs, fitK(bounds([b]))))); }
   $('note').hidden = true; hint(); draw();
 }
-function measureEditor(b){ const pic = fitEditor(b), v = b.v; v.key = null; v.fs = FS[rank(b)] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = v.tag = 0; v.pics = pic && pic.list; v.top = pic ? pic.h : v.py; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight ? ed.offsetHeight + v.top - v.py : v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
+function measureEditor(b){ const pic = fitEditor(b), v = b.v; v.key = null; v.fs = FS[rank(b)] * b.size; v.px = v.fs * .86; v.py = v.fs * .44; v.lead = v.tag = 0; v.pics = pic && pic.list; v.edge = pic ? pic.edge : 0; v.top = pic ? pic.h : v.py; v.pw = ed.offsetWidth || v.pw || 60; v.ph = ed.offsetHeight ? ed.offsetHeight + v.top - v.py : v.ph || 28; if (!v.set) v.set = flow('…', 400, v.fs, 100); hang(b); }
 function startEdit(id, pickAll = false, at = null){
   if (editing) commit();
   const b = get(id); if (!b) return;
-  sel = id; picked = null; editing = { id, before: wordsOf(b.text) };
+  sel = id; picked = null; editing = { id, before: wordsOf(b.text) }; openUp(b);
   openEditor(b, editing.before.replace(/<br\s*\/?>/gi, '\n'), pickAll, long(b) ? at : null);
 }
+// The branch you are writing in is open, also when the AI hides it at that moment: a bubble that is hidden has no place on the map.
+function openUp(b){ for (let p = b.parent; p; p = p.parent) if (p.folded) { p.folded = false; editing.opened = true; } }          // only on screen
+function unfolded(b){ for (let p = b.parent; p; p = p.parent) { if (p.folded || (p.src && readLine(bubble(), p.raw).folded)) p.dirty = true; p.folded = false; } }          // in the file too
 function newBubble(parent, nth, extra = {}){
   if (editing) commit();
   const p = get(parent); if (!p) return;
   const b = bubble({ id: nextId++, draft: true, parent: p, ...extra });
-  p.folded = false; p.kids.splice(nth, 0, b);          // only here on screen; it goes into the file when it has text
-  sel = b.id; picked = null; editing = { id: b.id, fresh: true, draft: b, parent, index: nth, extra, before: '' };
+  p.kids.splice(nth, 0, b);                            // only here on screen; it goes into the file when it has text
+  sel = b.id; picked = null; editing = { id: b.id, fresh: true, draft: b, parent, index: nth, extra, before: '' }; openUp(b);
   index(); dressBranches(); openEditor(b, '');
 }
 const cleaned = t => t.replace(/\u00a0/g, ' ').replace(/<!--/g, '‹!--').trim().split('\n').map(s => s.trim()).join('<br>');
 function typed(b, s){                                   // options may be typed too: "Lactate {red}"
   const o = readLine(bubble(), s);
-  b.text = withWords(b.text, o.text); for (const k of ['color', 'star', 'size', 'width', 'check']) if (o[k]) b[k] = o[k];
+  b.text = withWords(b.text, o.text); for (const k of ['color', 'star', 'box', 'main', 'boxes', 'size', 'width', 'check']) if (o[k]) b[k] = o[k];
   if (o.layout) { b.layout = o.layout; b.wide = o.wide; }
   if (o.toNames.length) { const find = finder(all); b.to = [...b.to, ...o.toNames.map(n => find(n) || n)]; b.toNames = []; }
   b.dirty = true;
@@ -1801,13 +1859,12 @@ function commit(){
     if (s || kept) change(m => {
       const p = get(parent) || m.root, b = bubble({ id, ...extra, text: kept });
       if (p.id === 1 && i < p.kids.length && !extra.loose) freezeSides();
-      typed(b, s); if (p.src && p.folded !== undefined) { const was = readLine(bubble(), p.raw); if (was.folded) p.dirty = true; }
-      p.folded = false; insert(p, i, b);
-    }); else { views.delete(id); sel = parent === 1 && extra.at ? 0 : parent; refresh(); }
+      typed(b, s); insert(p, i, b); unfolded(b);
+    }); else { views.delete(id); sel = parent === 1 && extra.at ? 0 : parent; if (e.opened) load(text); refresh(); }
   } else if (s !== e.before && (s || (get(id) && apart(get(id).text).pics.length))) {
-    let clash = false; change(() => { const b = get(id); if (!b) return false; const words = wordsOf(b.text), both = words === e.before ? { text: s } : together(e.before, s, words); clash = !!both.clash; typed(b, both.text); });
+    let clash = false; change(() => { const b = get(id); if (!b) return false; const words = wordsOf(b.text), both = words === e.before ? { text: s } : together(e.before, s, words); clash = !!both.clash; typed(b, both.text); unfolded(b); });
     if (clash) toast('The AI changed the same words while you were writing: yours were kept');
-  } else refresh();
+  } else { if (e.opened) load(text); refresh(); }
   buildTools(); hint();
 }
 function cancelEdit(){ ed.textContent = editing.fresh ? '' : editing.before; commit(); }
@@ -1907,10 +1964,11 @@ function toast(msg, ms = 2200){ const t = $('toast'); t.textContent = msg; t.cla
 const mainWord = () => way === 'columns' ? 'column' : way === 'rows' ? 'row' : 'branch';          // what a main branch is called here
 const icon = d => `<svg width="15" height="15" viewBox="0 0 14 14" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 function buildTools(){
+  if (menu && menu.id && menu.id !== sel) closeStrip();   // it was about another bubble
   const b = get(sel), T = $('tools'); if (!b || editing) return;
-  const both = apart(b.text).pics.length > 0 && !!wordsOf(b.text), now = [b.id, b.color, b.star, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, way, look.dark, !!spot && spot.ids.includes(b.id), both].join(); if (T.now === now) return;
+  const both = apart(b.text).pics.length > 0 && !!wordsOf(b.text), now = [b.id, b.color, b.star, b.form, b.folded, b.kids.length > 0, !!(b.at || b.shift), b.free, way, look.dark, !!spot && spot.ids.includes(b.id), both].join(); if (T.now === now) return;
   T.now = now; T.replaceChildren();
-  const add = (html, title, run, on, cls) => { const x = document.createElement('button'); x.innerHTML = html; x.title = title; x.setAttribute('aria-label', title); if (cls) x.className = cls; if (on !== undefined) x.setAttribute('aria-pressed', on); x.onclick = run; T.append(x); };
+  const add = (html, title, run, on, cls) => { const x = document.createElement('button'); x.innerHTML = html; x.title = title; x.setAttribute('aria-label', title); if (cls) x.className = cls; if (on !== undefined) x.setAttribute('aria-pressed', on); x.onclick = run; T.append(x); return x; };
   const line = () => T.append(document.createElement('i')), id = b.id;
   add(icon('M7 2.5v9M2.5 7h9'), 'New bubble under this one (Tab)', () => childOf(id));
   line();
@@ -1919,6 +1977,7 @@ function buildTools(){
   line();
   add('A−', 'Smaller', () => resizeBy(id, 1 / 1.25)); add('A+', 'Bigger', () => resizeBy(id, 1.25));
   add(icon('M7 1.8l1.6 3.3 3.6.5-2.6 2.5.6 3.6L7 10l-3.2 1.7.6-3.6L1.8 5.6l3.6-.5z'), 'Make it stand out', () => restyle(id, { star: !b.star }), b.star);
+  const box = add(boxIcon(b.form, 16), 'What its box looks like', e => toggleStrip(boxStrip(id), !e.detail), undefined, 'box'); box.setAttribute('aria-haspopup', 'menu'); box.setAttribute('aria-expanded', !!menu && menu.id === id);
   line();
   add(icon('M2.5 11.5l8-8M5 3h6v6'), 'Arrow to another bubble', () => startLink(id));
   add(icon('M2 2.8h10v6.7H7L4 12V9.5H2z'), 'Comment for the AI (Ctrl+M)', () => openNote(id, -1));
@@ -1944,10 +2003,13 @@ const DRAWN = {                                         // on a grid of 24
   whole: 'M4 9V5.5A1.5 1.5 0 015.5 4H9M15 4h3.5A1.5 1.5 0 0120 5.5V9M20 15v3.5a1.5 1.5 0 01-1.5 1.5H15M9 20H5.5A1.5 1.5 0 014 18.5V15', row: 'M5.5 3h13A1.5 1.5 0 0120 4.5v4a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 014 8.5v-4A1.5 1.5 0 015.5 3zM12 13.75v7.5M8.25 17.5h7.5',
   map: 'M12 8.75a3.25 3.25 0 010 6.5 3.25 3.25 0 010-6.5zM9.3 10C7.9 7.2 6.4 5.75 2.75 5.75M9.3 14c-1.4 2.8-2.9 4.25-6.55 4.25M14.7 10c1.4-2.8 2.9-4.25 6.55-4.25M14.7 14c1.4 2.8 2.9 4.25 6.55 4.25', down: 'M8.5 3h7v5h-7zM12 8v4M5.75 16v-4h12.5v4M2.5 16H9v5H2.5zM15 16h6.5v5H15z', right: 'M3 8.5h5v7H3zM8 12h4M16 5.75h-4v12.5h4M16 2.5h5V9h-5zM16 15h5v6.5h-5z',
   columns: 'M4 4.5h3.5v15H4zM10.25 4.5h3.5v15h-3.5zM16.5 4.5H20v15h-3.5z', rows: 'M4.5 4h15v3.5h-15zM4.5 10.25h15v3.5h-15zM4.5 16.5h15V20h-15z',
+  round: 'M8 6h8a6 6 0 010 12H8A6 6 0 018 6zM8.5 12h7', square: 'M3.5 6h17a1 1 0 011 1v10a1 1 0 01-1 1h-17a1 1 0 01-1-1V7a1 1 0 011-1zM8 12h8', line: 'M7 11h10M3 17h18', none: 'M5 9.5h14M5 14.5h9',
+  heads: 'M5 3.5h14a1 1 0 011 1V9a1 1 0 01-1 1H5a1 1 0 01-1-1V4.5a1 1 0 011-1zM7 14.5h10M7 19.5h6.5', tree: 'M3.5 5h9M6.5 5v13.5h4.5M6.5 11.75h4.5M14.5 11.75h6M14.5 18.5h6',
   undo: 'M8.5 5L4 9.5 8.5 14M4 9.5h10.5a5 5 0 010 10H11', turn: 'M8 4L4 8l4 4M4 8h13M16 12l4 4-4 4M20 16H7', tick: 'M5.5 12.5l4 4 9-9.5' };
 let ring = null;                                        // { x, y: its middle in the window; items, on: the one that is lit; gone(): what it is about is not there any more }
 const WHEEL = 58, HOLE = 25, ICONS = 41.5;              // half of its width, of the hole in the middle, and how far from there the icons are
 const drawn = (name, fill = 'none', size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${DRAWN[name]}" fill="${fill}" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const boxIcon = (form, size) => drawn({ outline: 'round', head: 'none' }[form] || form, ['round', 'square', 'heads'].includes(form) ? 'color-mix(in srgb, currentColor 30%, transparent)' : 'none', size);
 const below = n => `the ${n === 1 ? 'one' : n.toLocaleString()} under it`;
 function forBubble(id, note){
   const b = get(id), n = b.under, top = !b.parent, back = !!spot && spot.ids.includes(id), heads = map.root.kids.filter(c => c.kids.length), shut = top ? heads.length > 0 && heads.every(c => c.folded) : b.folded;
@@ -2134,7 +2196,7 @@ function stepTo(key){                                   // the nearest bubble in
 }
 document.addEventListener('keydown', e => {
   if (ring && ringKey(e)) return;
-  if (!$('layouts').hidden && !/^(Shift|Control|Alt|AltGraph|Meta)$/.test(e.key)) { closeLayouts(); if (e.key === 'Escape') { e.preventDefault(); return; } }
+  if (menu && !/^(Shift|Control|Alt|AltGraph|Meta)$/.test(e.key)) { closeStrip(); if (e.key === 'Escape') { e.preventDefault(); return; } }
   const mod = e.ctrlKey || e.metaKey, key = e.key, typing = e.target.closest && e.target.closest('#note, #find');
   if (shell && mod && !e.altKey && shell.tabKey(e)) { e.preventDefault(); return; }
   if (key === 'F11' && shell) { e.preventDefault(); $('full').click(); return; }
@@ -2172,7 +2234,7 @@ document.addEventListener('paste', e => {
 for (const type of ['copy', 'cut']) document.addEventListener(type, e => {
   const b = get(sel); if (editing || !b || (e.target.closest && e.target.closest('#note, #find'))) return;
   e.preventDefault(); const find = finder(all), cutAt = b.indent.length;
-  e.clipboardData.setData('text/plain', branch(b).map(c => compose({ ...c, side: '', at: null, shift: null, layout: '', mark: c.mark[0] === '#' ? '- ' : c.mark }, t => nameOf(t, find)).slice(cutAt)).join('\n'));
+  e.clipboardData.setData('text/plain', branch(b).map(c => compose({ ...c, side: '', at: null, shift: null, layout: '', main: '', mark: c.mark[0] === '#' ? '- ' : c.mark }, t => nameOf(t, find)).slice(cutAt)).join('\n'));
   if (type === 'cut') remove(sel); else toast('Copied');
 });
 sink.addEventListener('input', () => { const t = sink.value; sink.value = ''; if (t.trim() && !editing) addLines(sel || 1, t); });      // dictation that types without keys
@@ -2199,7 +2261,10 @@ function status(){
   $('name').textContent = meta.name; $('name').title = meta.path; document.title = meta.name + ' — MD Viewer';
   $('info').textContent = `· ${n.toLocaleString()} bubble${n === 1 ? '' : 's'} · updated ${now}`;
   $('notes').hidden = !c; $('notes').textContent = `✎ ${c} comment${c === 1 ? '' : 's'}`;
-  $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; if ($('layout').dataset.now !== way) { $('layout').dataset.now = way; $('layout').firstElementChild.outerHTML = drawn(way || 'map', 'none', 15); }
+  $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; const form = wholeLook() || map.root.main;
+  if ($('layout').dataset.now !== way) { $('layout').dataset.now = way; $('layout').firstElementChild.outerHTML = drawn(way || 'map', 'none', 15); }
+  if ($('boxes').dataset.now !== form) { $('boxes').dataset.now = form; $('boxes').firstElementChild.outerHTML = boxIcon(form, 15); }
+  markStrip();
   hint();
 }
 document.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });          // buttons do not take the keyboard away from the map
@@ -2207,7 +2272,7 @@ $('undo').onclick = () => travel(undo, redo);
 $('redo').onclick = () => travel(redo, undo);
 $('follow').setAttribute('aria-pressed', store.get('follow', false));
 $('follow').onclick = () => { const on = !store.get('follow', false); store.set('follow', on); $('follow').setAttribute('aria-pressed', on); };
-// The layouts: under the button in the header, and in the quick menu.
+// The layouts: in the strip under the button in the header, and in the quick menu.
 const LAYOUTS = [['', 'Mind map'], ['down', 'Org chart, top down'], ['right', 'Org chart, left to right'], ['columns', 'Columns'], ['rows', 'Rows']];
 function setLayout(name){                               // the app places everything afresh, like `layout` in mindmap.py; but what was placed by hand in this layout before is back
   if (!map) return; if (editing) commit(); if (way === name) return;
@@ -2220,27 +2285,69 @@ function setLayout(name){                               // the app places everyt
   });
   if (placed && !back) toast(`Everything is placed afresh. What you placed by hand is back when you choose \u201c${from}\u201d again`, 4200);
 }
-function openLayouts(byKey){
-  const m = $('layouts'), b = $('layout').getBoundingClientRect(), s = stage.getBoundingClientRect(); closeRing();
-  m.innerHTML = LAYOUTS.map(([name, say]) => `<button role="menuitemradio" aria-checked="${name === way}" aria-label="${say}" data-name="${name}">${drawn(name || 'map', 'none', 18)}</button>`).join('') + '<div class="tip" hidden></div>';
-  m.hidden = false; m.style.left = clamp(b.left + b.width / 2 - s.left - m.offsetWidth / 2, 6, Math.max(6, W - m.offsetWidth - 6)) + 'px'; $('layout').setAttribute('aria-expanded', true); $('layout').title = '';
-  if (byKey) m.querySelector('[aria-checked=true]').focus();
+
+// What the boxes look like: of the whole map with the button in the header, of one bubble (and what is under it) in its toolbar.
+const LOOKS = [['round', 'Round'], ['square', 'Square'], ['outline', 'Only the edge'], ['line', 'On a line'], ['none', 'No box']];
+const looks = () => [...LOOKS, ['heads', cards ? 'Only the headings in a box' : 'Only the main branches in a box']], noBox = f => f === 'none' || f === 'line', plainLook = f => f === 'head' ? 'none' : f;
+const wholeLook = () => { const r = map.root, rest = r.boxes || 'round', top = r.main || rest; return top === rest ? rest : rest === 'none' && !noBox(top) ? 'heads' : ''; };          // '': another mixture, made by the AI
+const ownLooks = top => branch(top).filter(b => (b !== top || !b.parent) && b.box && b.box !== plainLook(b.given) || b !== top && b.boxes && b.boxes !== b.rest);          // what looks different under a bubble, or in the whole map, because it has a look of its own
+function sayOwn(name, top){ const n = ownLooks(top).length; if (n) toast(`${n === 1 ? 'One bubble keeps its' : n + ' bubbles keep their'} own look. Choose \u201c${looks().find(l => l[0] === name)[1]}\u201d again to change ${n === 1 ? 'that one' : 'those'} too`, 4500); }
+function letGo(top){ let any = false; for (const b of branch(top)) if ((b !== top || !b.parent) && b.box || b !== top && b.boxes) { b.box = ''; if (b !== top) b.boxes = ''; b.dirty = any = true; } return any; }
+function setBoxes(name){                                // the whole map; a bubble with a look of its own keeps it, until you choose the same look once more
+  if (!map) return; if (editing) commit();
+  if (wholeLook() === name) return change(m => letGo(m.root));
+  change(m => { const r = m.root, top = r.main || r.boxes || 'round'; r.main = name !== 'heads' ? '' : noBox(top) ? 'round' : top; r.boxes = name === 'heads' ? 'none' : name === 'round' ? '' : name; r.dirty = true; });
+  sayOwn(name, map.root);
 }
-function closeLayouts(back){ if ($('layouts').hidden) return; $('layouts').hidden = true; $('layout').setAttribute('aria-expanded', false); $('layout').title = 'Mind map, org chart, columns or rows'; if (back && !editing) sink.focus({ preventScroll: true }); }
-function nameLayout(e){                                 // its name, under the one you point at
-  const m = $('layouts'), b = e && e.target.closest('button'), tip = m.lastChild; tip.hidden = !b; if (!b) return;
+function setBox(id, name, wide){                        // one bubble; wide: and everything under it
+  const b = get(id); if (!b) return;
+  if (plainLook(b.form) === name && (!wide || (b.boxes || b.rest) === name)) return wide && change(() => { const b = get(id); return !!b && letGo(b); });
+  change(() => { const b = get(id); if (!b) return false; b.box = name === plainLook(b.given) ? '' : name; if (wide) b.boxes = name === b.rest ? '' : name; b.dirty = true; });
+  if (wide) sayOwn(name, get(id));
+}
+
+// A strip of icons under a button: only icons, and the name of the one you point at. It closes as soon as you do something else.
+let menu = null;                                        // the open one: { under(): its button, list(): what there is to choose, or null when what it is about is gone, stay: it stays open after a choice, to try them }
+const layoutStrip = { label: 'Layout', under: () => $('layout'), list: () => LAYOUTS.map(([name, say]) => ({ name, say, icon: drawn(name || 'map', 'none', 18), on: way === name, run: () => setLayout(name) })) };
+const boxesStrip = { label: 'Boxes', under: () => $('boxes'), stay: true, list: () => looks().map(([name, say]) => ({ name, say, icon: boxIcon(name, 18), on: wholeLook() === name, run: () => setBoxes(name) })) };
+const boxStrip = id => ({ label: 'The box of this bubble', id, under: () => $('tools').querySelector('.box'), stay: true, wide: !!get(id).boxes, list(){
+  const b = get(id); if (!b || sel !== id) return null;
+  const list = LOOKS.map(([name, say]) => ({ name, say, icon: boxIcon(name, 18), on: plainLook(b.form) === name, run: () => setBox(id, name, this.wide) }));
+  if (b.parent && b.kids.length) list.push({ name: 'wide', say: 'Everything under it too', icon: drawn('tree', 'none', 18), tick: true, on: this.wide, run: () => {
+    const now = plainLook(b.form); this.wide = !this.wide; if (!this.wide) restyle(id, { boxes: '' }); else if ((b.boxes || b.rest) !== now) setBox(id, now, true);
+  } });
+  return list;
+} });
+function openStrip(what, byKey){
+  closeRing(); closeStrip(); menu = what; const m = $('strip'), b = what.under(), at = b.getBoundingClientRect(), s = stage.getBoundingClientRect(); m.setAttribute('aria-label', what.label);
+  m.innerHTML = what.list().map(c => `${c.tick ? '<i></i>' : ''}<button role="menuitem${c.tick ? 'checkbox' : 'radio'}" aria-checked="${c.on}" aria-label="${c.say}" data-name="${c.name}">${c.icon}</button>`).join('') + '<div class="tip" hidden></div>';
+  m.hidden = false; m.style.left = clamp(at.left + at.width / 2 - s.left - m.offsetWidth / 2, 6, Math.max(6, W - m.offsetWidth - 6)) + 'px'; m.style.top = Math.max(0, (b.closest('.pop') || b).getBoundingClientRect().bottom - s.top) + 6 + 'px';
+  b.setAttribute('aria-expanded', true); what.title = b.title; b.title = '';
+  if (byKey) (m.querySelector('[aria-checked=true]') || m.firstElementChild).focus();
+}
+function closeStrip(back){
+  if (!menu) return; const b = menu.under(), t = menu.title; menu = null; $('strip').hidden = true; if (b) { b.setAttribute('aria-expanded', false); b.title = t; }
+  if (back && !editing) sink.focus({ preventScroll: true });
+}
+function toggleStrip(what, byKey){ if (!map) return; if (menu && menu.label === what.label && menu.id === what.id) closeStrip(true); else openStrip(what, byKey); }
+function markStrip(){                                   // after every change: what is chosen now
+  if (!menu) return; const list = menu.list(), buttons = [...$('strip').querySelectorAll('button')]; if (!list || list.length !== buttons.length) return closeStrip();
+  list.forEach((c, i) => buttons[i].setAttribute('aria-checked', c.on));
+}
+function nameIt(e){                                     // its name, under the one you point at
+  const m = $('strip'), b = e && e.target.closest('button'), tip = m.lastChild; tip.hidden = !b; if (!b) return;
   tip.textContent = b.getAttribute('aria-label'); const w = tip.offsetWidth, l = m.offsetLeft; tip.style.left = clamp(b.offsetLeft + b.offsetWidth / 2 - w / 2, 4 - l, Math.max(4, W - w - 4) - l) + 'px';
 }
-$('layout').onclick = e => { if (!map) return; if ($('layouts').hidden) openLayouts(!e.detail); else closeLayouts(true); };          // no detail: with the keyboard
-$('layouts').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; closeLayouts(true); setLayout(b.dataset.name); });
-$('layouts').addEventListener('pointerover', nameLayout); $('layouts').addEventListener('focusin', nameLayout); $('layouts').addEventListener('pointerleave', () => nameLayout());
-$('layouts').addEventListener('keydown', e => {
-  const list = [...$('layouts').querySelectorAll('button')], i = list.indexOf(document.activeElement), step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
-  if (step) list[(i + step + list.length) % list.length].focus(); else if (e.key === 'Escape') closeLayouts(true); else if ((e.key === 'Enter' || e.key === ' ') && i >= 0) list[i].click(); else return;
+$('layout').onclick = e => toggleStrip(layoutStrip, !e.detail); $('boxes').onclick = e => toggleStrip(boxesStrip, !e.detail);          // no detail: with the keyboard
+$('strip').addEventListener('click', e => { const b = e.target.closest('button'), c = b && menu && menu.list().find(c => c.name === b.dataset.name); if (!c) return; if (!menu.stay) closeStrip(true); c.run(); markStrip(); });
+$('strip').addEventListener('pointerover', nameIt); $('strip').addEventListener('focusin', nameIt); $('strip').addEventListener('pointerleave', () => nameIt());
+$('strip').addEventListener('keydown', e => {
+  const list = [...$('strip').querySelectorAll('button')], i = list.indexOf(document.activeElement), step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+  if (step) list[(i + step + list.length) % list.length].focus(); else if (e.key === 'Escape') closeStrip(true); else if ((e.key === 'Enter' || e.key === ' ') && i >= 0) list[i].click(); else return;
   e.preventDefault(); e.stopPropagation();
 });
-document.addEventListener('pointerdown', e => { if (!e.target.closest('#layouts, #layout')) closeLayouts(); }, true);
-addEventListener('blur', () => closeLayouts());
+document.addEventListener('pointerdown', e => { if (menu && !$('strip').contains(e.target) && !(menu.under() && menu.under().contains(e.target))) closeStrip(); }, true);
+addEventListener('blur', () => closeStrip());
 $('astext').onclick = async () => { await flushSave(); location.href = '?view=text'; };
 $('open').hidden = !shell; $('open').onclick = () => shell && shell.openFiles();
 $('full').onclick = () => { if (shell && shell.toggleFullscreen) shell.toggleFullscreen(); else if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); };
@@ -2260,7 +2367,7 @@ function applyFont(){ family = store.get('font', '') || 'system-ui,"Segoe UI",sa
 // Hooks the tab shell calls.
 window.flushSave = async () => { if (editing) commit(); for (let i = 0; i < 200 && (pending.length || saving !== null); i++) await new Promise(r => setTimeout(r, 25)); };
 window.onTabShown = () => { const first = !W; resize(); if (map && first) showStart(); draw(); sink.focus({ preventScroll: true }); lookNow(); checkArt(); };
-window.onTabHidden = () => { closeRing(); closeLayouts(); if (editing) commit(); if (asking) asking.abort(); };
+window.onTabHidden = () => { closeRing(); closeStrip(); if (editing) commit(); if (asking) asking.abort(); };
 window.onSetting = (k, v) => { SETTINGS[k] = v; if (k === 'theme') applyTheme(); if (k === 'font') applyFont(); if (k === 'follow') $('follow').setAttribute('aria-pressed', v); };
 addEventListener('dragover', e => e.preventDefault());                                       // dropping a file must never navigate the app away from itself
 addEventListener('dragenter', () => { if (shell) shell.showDropZone(); });
@@ -2271,7 +2378,7 @@ addEventListener('pagehide', () => {
   navigator.sendBeacon('__bye');
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { draw(); lookNow(); checkArt(); } });
-new ResizeObserver(() => { closeRing(); closeLayouts(); if (resize()) { if (map && auto && spot) fitSpot(true); else if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
+new ResizeObserver(() => { closeRing(); closeStrip(); if (resize()) { if (map && auto && spot) fitSpot(true); else if (map && auto && fitK(bounds()) >= .55) fitAll(true); draw(); } }).observe(stage);
 
 applyTheme(); applyFont(); resize(); watch();
 sink.focus({ preventScroll: true });

@@ -23,6 +23,7 @@ from collections import Counter
 SUFFIX = ".map.md"
 COLORS = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey")
 FLAGS = ("star", "left", "right", "folded", "loose")
+FORMS = {"round": "a round box", "square": "a square box", "outline": "only an edge", "line": "on a line, without a box", "none": "no box"}
 COMMENT = re.compile(r"<!--.*?-->", re.S)
 NOTE = re.compile(r'^<!--\s*NOTE FOR AI(?:\s*\(about "[^"]*"\))?\s*:?\s*(.*?)\s*-->$', re.S)
 BULLET = re.compile(r"^(\s*)([-*+]|\d{1,3}[.)])(?:\s+(.*))?$", re.S)
@@ -61,6 +62,9 @@ HELP = """Change a mind map without reading or rewriting it. One command per lin
   width Neutrophils 300                      or: auto
   color Neutrophils red                      red orange yellow green teal blue purple pink grey, or auto
   star Neutrophils                           make it stand out (unstar)
+  box Neutrophils none                       only the words, without a box; or: round (as usual), square, outline (only the edge),
+                                             line (the words on a line), auto (like the others)
+  box all none                               the whole map; box level 1 round: the main branches; box T cells/** line: everything under it
   tick Send the draft                        tick its box (untick; [ ] in front of a new bubble gives it one)
   link Glutamine > Neutrophils               arrow between two bubbles (unlink)
   nudge Neutrophils 60,-40                   shift it right 60 and up 40 from where the app puts it
@@ -77,8 +81,9 @@ HELP = """Change a mind map without reading or rewriting it. One command per lin
   py mindmap.py [file] words [bubble]          how many words, per part
   py mindmap.py [file] check                   size of the map on screen, what overlaps, what is placed by hand
   py mindmap.py [file] snapshot [out.png]      a picture of the whole map as the user sees it
-  py mindmap.py new "Title" [file.map.md]      make a new map
-  py mindmap.py open [file.map.md]             show it in MD Viewer
+  py mindmap.py new "Title" [file.map.md]      a new map, with all its bubbles in the same call: on the lines below it add, as above, or
+                                               only the bubbles (a line without an indent is a main branch); layout columns can go along
+  py mindmap.py open [file.map.md]             show it in MD Viewer; open can also be the last line of a call
 
 A bubble can hold a whole text, like an abstract: write it on one line, <br> starts a new line in it, **bold** makes a heading.
 A picture (png, jpg, gif, webp, svg) shows up again by itself when its file is saved again. size and width make it larger, zoom fills
@@ -87,7 +92,7 @@ the window with it.
 Several bubbles at once: Lactate | Glutamine, all, loose, level 2 (1: the main branches), X/* (right under X), X/** (everything
 under X), *Ben* (everything with Ben in it). A name may be shortened when it stays clear, also without the number in front; when two
 bubbles have the same name, write Parent > Name; "title" is the one in the middle, "this" the one the user has selected in the app:
-star this, add this: one | two. Options work in new lines too: {green star size=1.5 width=300 folded loose to="Other bubble"}."""
+star this, add this: one | two. Options work in new lines too: {green star box=none size=1.5 width=300 folded loose to="Other bubble"}."""
 
 
 # ---------- the file format ----------
@@ -99,6 +104,7 @@ class Bubble:
         self.at, self.shift, self.side, self.folded, self.loose = None, None, "", False, False
         self.layout, self.wide = "", 0  # on the title: "" (around it), columns, rows, down or right (org charts); how wide a column or card is, 0: as usual
         self.to, self.to_names, self.check, self.notes, self.extra = [], [], None, [], ""
+        self.box, self.boxes, self.main = "", "", ""  # what the box looks like (FORMS): of this one, of everything under it, on the title: of the main branches
         self.head = 0  # a Markdown heading (##) used as a bubble
         self.raw, self.src, self.after, self.dirty = "", None, [], False
 
@@ -242,6 +248,10 @@ def read_options(body):
                 out["layout"], out["wide"] = key, int(min(900, max(120, float(value)))) if value else 0
             elif key == "orgchart" and value.lower() in ("", "down", "right"):
                 out["layout"], out["wide"] = value.lower() or "down", 0
+            elif key in ("box", "boxes", "main") and value.lower() in FORMS:
+                out[key] = value.lower()
+            elif key == "boxless" and not value:
+                out["box"] = "none"
             elif key in ("at", "shift"):
                 x, y = value.split(",")
                 out[key] = (number(x), number(y))
@@ -403,6 +413,7 @@ def compose(b, name):
         o.append(b.color)
     if b.star:
         o.append("star")
+    o += [f"{key}={getattr(b, key)}" for key in ("box", "main", "boxes") if getattr(b, key)]
     if b.size != 1:
         o.append(f"size={b.size}")
     if b.width:
@@ -1026,6 +1037,10 @@ def run_command(m, line, block):
         if not who:
             raise Oops(f"write it as: {verb} name value")
         return restyle(verb, many(m, rest[:-len(value)].strip()), value.lower(), m.root.layout)
+    if verb in ("box", "boxes", "shape", "look", "style", "frame", "border", "unbox", "boxless"):
+        if verb in ("unbox", "boxless"):
+            rest += " none"
+        return box(m, "all " + rest if verb == "boxes" and FORM_WORDS.fullmatch(" " + rest) else rest)
     if verb in ("star", "unstar"):
         return ("starred " if verb == "star" else "no star: ") + set_all(many(m, rest), star=verb == "star")
     if verb in ("tick", "untick"):
@@ -1064,6 +1079,74 @@ def run_command(m, line, block):
         set_all(chosen, notes=[])
         return f"cleared {n} comment{'' if n == 1 else 's'}"
     raise Oops(INSTEAD.get(verb) or f'unknown command "{verb}" (py mindmap.py help lists them)')
+
+
+FORM_WORDS = re.compile(  # how people say it, at the end of the line
+    r"(?:^|\s)(?:(?P<round>round(?:ed)?|normal)|(?P<square>squared?|rectang(?:les?|ular))|(?P<outline>outlined?|(?:only )?(?:an? |the )?(?:edge|border)|open)"
+    r"|(?P<line>(?:on )?(?:an? )?line|underlined?)|(?P<none>none|no (?:box(?:es)?|border|frame)|without (?:an? |the )?(?:box(?:es)?|border|frame)|boxless|off|plain"
+    r"|(?:words|text) only|only (?:words|text))|(?P<auto>auto(?:matic)?))\s*$", re.I)
+BOX_HELP = "write it as: box X none (or round, square, outline, line, auto); box all none for the whole map, box level 1 square for the main branches, box X/** none for everything under X"
+
+
+def look_under(b):
+    """What the boxes under this bubble look like without boxes=... on it."""
+    while b.parent:
+        b = b.parent
+        if b.boxes:
+            return b.boxes
+    return "round"
+
+
+def look_given(m, b):
+    """What the box of a bubble looks like without box=... on it. In columns and rows the title is a heading, without a box."""
+    r = m.root
+    if b is r:
+        return "none" if r.layout in ("columns", "rows") else r.main or r.boxes or "round"
+    return b.parent is r and r.main or look_under(b)
+
+
+def box(m, rest):
+    """What the boxes look like. Of single bubbles it stands in their own line (box=none); of everything under one, of the main
+    branches and of the whole map it stands in one place (boxes=none, main=square), so that new bubbles get it too.
+    The same as Boxes in the map view."""
+    r, real, said, gone = m.root, finder(m), [], []
+    found = None if real(rest) else FORM_WORDS.search(rest)  # "box Dotted line": that is a name, how it should look is not there
+    if not found or not rest[:found.start()].strip():
+        raise Oops(BOX_HELP)
+    who, form = re.sub(r"\s*[:>]$", "", rest[:found.start()].strip()), found.lastgroup
+    form = "" if form == "auto" else form
+    needed = lambda given: "" if form == given else form  # what looks like that anyway needs no option
+
+    def let_go(bubbles):
+        """These had a look of their own; it would hide the new one."""
+        own = [b for b in bubbles if b.box or b.boxes]
+        gone.extend(b for b in own if {b.box, b.boxes} - {"", form or "round"})
+        set_all(own, box="", boxes="")
+
+    for part in [who] if "|" not in who or real(who) else [p.strip() for p in who.split("|") if p.strip()]:
+        under = None if real(part) else re.fullmatch(r"(.+?)\s*/\s*\*\*", part)
+        top = look_up(m, under[1]) if under else None
+        if top is r or not real(part) and re.fullmatch(r"all|(?:(?:the )?whole )?map|everything", part, re.I):
+            let_go(list(r.branch())[1:])
+            gone.extend([r] * (r.box not in ("", form)))
+            r.box, r.main, r.boxes, r.dirty = "", "", needed("round"), True
+            said.append("the whole map")
+        elif top:
+            let_go(list(top.branch())[1:])
+            top.boxes, top.dirty = needed(look_under(top)), True
+            said.append(f"everything under {called(top)}")
+        elif not real(part) and re.fullmatch(r"level 1|(?:the )?(?:main(?: branches)?|headings?)", part, re.I):
+            gone.extend(b for b in r.kids if b.box not in ("", form))
+            set_all([b for b in r.kids if b.box], box="")
+            r.main, r.dirty = needed(r.boxes or "round"), True
+            said.append("the main branches")
+        else:
+            chosen = many(m, part)
+            for b in chosen:
+                set_all([b], box=needed(look_given(m, b)))
+            said.append(names(chosen))
+    return " | ".join(said) + ": " + (FORMS[form] if form else "a round box, as usual" if said == ["the whole map"] else "the same box as the others") + (
+        f"; {len(gone)} that had another look of {'its' if len(gone) == 1 else 'their'} own changed too: {names(gone)} (undo brings that back)" if gone else "")
 
 
 def layout_named(how):
@@ -1229,7 +1312,7 @@ def count(b):
 
 def describe(b, full=False):
     box = "" if b.check is None else "[x] " if b.check else "[ ] "
-    style = [layout_of(b)] * bool(b.layout) + [b.color] * bool(b.color) + ["star"] * b.star + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
+    style = [layout_of(b)] * bool(b.layout) + [b.color] * bool(b.color) + ["star"] * b.star + [f"{key}={getattr(b, key)}" for key in ("box", "main", "boxes") if getattr(b, key)] + [f"size={b.size}"] * (b.size != 1) + ["folded"] * b.folded + ["loose"] * b.loose
     arrows = [f'to="{brief(t) if isinstance(t, str) else called(t)}"' for t in b.to]
     notes = "".join(f"  [comment: {n}]" for n in b.notes)
     return box + (b.text if full else called(b) + framed(b)) + (" {" + " ".join(style + arrows) + "}" if style or arrows else "") + notes
@@ -1237,7 +1320,7 @@ def describe(b, full=False):
 
 def dress(b, fresh):
     """Give b the options that were written behind its new text."""
-    for key in ("color", "star", "size", "width", "check"):
+    for key in ("color", "star", "box", "main", "boxes", "size", "width", "check"):
         if getattr(fresh, key) != getattr(Bubble(), key):
             setattr(b, key, getattr(fresh, key))
 
@@ -1380,6 +1463,10 @@ def news(old, new):
             look(f"moved to the {n.side} side", n)
         if n.star != o.star:
             look("starred" if n.star else "star taken off", n)
+        if n.box != o.box:
+            look(FORMS.get(n.box, "the same box as the others again"), n)
+        if n.boxes != o.boxes and n.parent:
+            renamed.append(f'everything under "{name}": {FORMS.get(n.boxes, "the same boxes as the rest again")}')
         if n.size != o.size:
             look(f"made {'bigger' if n.size > o.size else 'smaller'} (size {n.size})", n)
         if n.width != o.width:
@@ -1398,6 +1485,9 @@ def news(old, new):
     said = {name: "an " * (name in ("down", "right")) + what for name, what in LAYOUTS.items()}
     first = [f"switched to {said[new.root.layout]}" if new.root.layout else f"switched from {said[old.root.layout]} to the map layout"] if turned else [
         f"changed the width of the {new.root.layout}"] if old.root.wide != new.root.wide else []
+    if (old.root.main, old.root.boxes) != (new.root.main, new.root.boxes):
+        rest = new.root.boxes or "round"
+        first.append("boxes of the whole map: " + (f"the main branches {FORMS[new.root.main]}, the others {FORMS[rest]}" if new.root.main not in ("", rest) else FORMS[rest]))
     return first + moved + renamed + added + gone + [f"{say}: {names(b)}" for say, b in looks.items()]
 
 
@@ -1423,7 +1513,8 @@ def guide():
     """The first line of every new map: tells any AI that opens the file how it works."""
     return (
         '<!-- MIND MAP for MD Viewer. Every "- " line is a bubble, indented under its parent. Options in one {...} at the end of a line: '
-        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow); on the title line the layout: columns, rows, orgchart=down or orgchart=right. '
+        'a colour, star, size=1.5, width=300, folded, loose (not connected), to="Other bubble" (arrow), box=none (or square, outline, line; boxes=none: everything under it); '
+        'on the title line the layout: columns, rows, orgchart=down or orgchart=right. '
         'A picture in this folder: ![what it shows](images/name.png). Change single lines, never rewrite the file: '
         f'the user edits it too. Fastest, without reading the map: {command()} help -->'
     )
@@ -1725,22 +1816,97 @@ def split_commands(lines):
     return out
 
 
+def sent_along(wait):
+    """The text that comes in with the call (<<'END', or |). When there is none, some programs leave that line open without a word,
+    and reading it would take forever: so first see whether anything comes."""
+    if not sys.stdin or sys.stdin.isatty():
+        return ""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        peek, waiting, until = ctypes.WinDLL("kernel32").PeekNamedPipe, wintypes.DWORD(), time.monotonic() + wait
+        peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID)
+        while peek(msvcrt.get_osfhandle(sys.stdin.fileno()), None, 0, None, ctypes.byref(waiting), None) and not waiting.value:
+            if time.monotonic() > until:
+                return ""
+            time.sleep(0.01)  # when peek fails it is a file, or closed: reading that ends by itself
+    return sys.stdin.buffer.read().decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+
+
+HEADING = re.compile(r"(#{1,6})\s+(\S.*)$")
+
+
+def about_all(line):
+    """A line between the bubbles of a new map that is not a bubble, but about the whole map: layout columns, box all none."""
+    verb, _, rest = line.partition(" ")
+    if verb.lower() == "layout":
+        try:
+            return bool(layout_named(rest))
+        except Oops:
+            return False
+    return verb.lower() == "box" and bool(re.match(r"(?:all|level \d+)\s", rest, re.I) and FORM_WORDS.search(rest))
+
+
+def begin(args):
+    """new "Title" [file.map.md]: a new map, with everything that comes along behind it or on the lines below. Those are commands, as in
+    any other call, when the main branches are put in with add; otherwise they are the bubbles themselves."""
+    import textwrap
+    rest = list(args)
+    file = next((a for a in rest if a.lower().endswith((".md", ".markdown"))), "")
+    if file:
+        rest.remove(file)
+    title = rest.pop(0) if rest else ""
+    if rest and not file and not about_all(rest[0]) and not re.search(r'[|<>*?"\n]|:(?![\\/])|^(?:add|open)$', rest[0]):  # a file name without .md
+        file = rest.pop(0)
+    lines = textwrap.dedent("\n".join(rest + [sent_along(0 if rest else 0.5)])).split("\n")
+    lines = [s.rstrip() for s in lines if s.strip() and not s.startswith("<!-- MIND MAP")]
+    marks = [h[1] for h in map(HEADING.match, lines) if h]
+    if marks and marks.count("#") == 1 and lines[0].startswith("# "):  # the title, as it stands in the file of a map
+        title = lines.pop(0)[2:]
+        marks.pop(0)
+    title = " ".join(title.split())
+    name = re.sub(r'[\\/:*?"<>|]+', " ", plain(parse("# " + title).root.text))  # without {columns}
+    path = map_path(file or " ".join(name.split()) or "Mind map")
+    if os.path.exists(path):
+        raise Oops(f"{path} already exists, and is left as it is. Take another file name, or put the bubbles in that map with add")
+    text = read_file(new_map(path, title))[0]
+    remember(path, "seen", text)
+
+    tops, called_so = [s for s in lines if s[0] not in " \t" and not about_all(s)], norm(parse(text).root.text)
+    adds = [re.match(r"[Aa]dd\s*(?::|$)|add\s+([^:]*)", s) for s in tops]
+    if tops and all(adds) or any(a and (norm(a[1] or "") in ("", "loose", "title", called_so) or norm(s[4:].rstrip(":")) == called_so) for s, a in zip(tops, adds)):
+        print("made", path)
+        return carry_out(path, split_commands(lines))
+    last, about = [], [s for s in lines if about_all(s)]
+    while lines and lines[-1] in ("open", "check", "snapshot"):
+        last.insert(0, lines.pop())
+    depth, bubbles = 0, []
+    for s in lines:
+        h = HEADING.match(s)
+        depth = len(h[1]) - len(min(marks)) + 1 if h else depth  # what stands under a heading goes under its bubble
+        if not about_all(s):
+            bubbles.append("  " * (depth - 1) + "- " + h[2] if h else "  " * depth + s)
+    bubbles = pieces(bubbles[0]) if len(bubbles) == 1 else bubbles
+    top = outline(bubbles)
+    if len(top) == 1 and top[0].kids and norm(top[0].text) == called_so:  # the title once more, with everything under it
+        bubbles, top = textwrap.dedent("\n".join(bubbles[1:])).split("\n"), top[0].kids
+    mains = [called(b) for b in top]
+    print(f"made {path}" + (": " + " | ".join(mains[:20]) + (f" and {len(mains) - 20} more" if len(mains) > 20 else "") if mains else ", with only the title in it"))
+    commands = ([("add", bubbles)] if bubbles else []) + [(s, []) for s in about + last]
+    return carry_out(path, commands) if commands else 0
+
+
 def main(args):
     if args and args[0] in ("help", "--help", "-h"):
         print(HELP.replace("py mindmap.py", command()))
         return 0
     if args and args[0] == "new":
-        title = args[1] if len(args) > 1 else "Mind map"
-        path = map_path(args[2] if len(args) > 2 else re.sub(r'[\\/:*?"<>|]+', " ", title).strip())
-        if os.path.exists(path):
-            raise Oops(f"{path} already exists")
-        remember(path, "seen", read_file(new_map(path, title))[0])
-        print("made", path)
-        return 0
+        return begin(args[1:])
     opening = bool(args) and args[0] == "open"
     path, rest = pick_file(args[1:] if opening else args)
     if not os.path.isfile(path):
-        raise Oops(f"{path} does not exist")
+        raise Oops(f"{path} does not exist" + ("" if opening else f'; to make it: new "Title" {os.path.basename(path)}'))
     if opening:
         open_in_app(os.path.abspath(path))
         print("opened", path)
@@ -1757,9 +1923,13 @@ def main(args):
         with only_one(path):
             return tell(path, rest, selected)
     commands = split_commands([s for a in rest for s in a.split("\n")])
-    if not commands and not sys.stdin.isatty():
-        commands = split_commands(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace").replace("\r\n", "\n").split("\n"))
-    asks = [c for c in commands if c[0].split()[0].lower() in ("show", "find", "comments", "words", "check", "snapshot", "zoom", "focus", "point")]
+    return carry_out(path, commands or split_commands(sent_along(3).split("\n")))
+
+
+def carry_out(path, commands):
+    """The changes first, then the questions; without commands: show the map."""
+    asks = [c for c in commands if c[0].split()[0].lower() in ("show", "find", "comments", "words", "check", "snapshot", "zoom", "focus", "point")
+            or c[0].strip().lower() == "open"]
     commands, result = [c for c in commands if c not in asks], 0
     if commands or not asks:
         selected = selection(path) if any(says_this(line) for line, _ in commands) else None  # before the file is locked: the page may still be saving
@@ -1767,7 +1937,8 @@ def main(args):
             result = work(path, commands, selected)
     for line, _ in asks:  # answered after the changes, with the file free again
         verb, _, about = line.strip().partition(" ")
-        result = main([path, verb.lower()] + (about.split() if verb.lower() == "show" else [about] if about else [])) or result
+        verb = verb.lower()
+        result = main(["open", path] if verb == "open" else [path, verb] + (about.split() if verb == "show" else [about] if about else [])) or result
     return result
 
 
